@@ -7,8 +7,9 @@ tags:
 - pathways
 - training
 created: 2026-06-13
-updated: 2026-10-16
+updated: 2026-11-23
 ---
+
 
 
 ## Overview: error poisoning
@@ -44,8 +45,15 @@ persistent checkpointing:
     from an Orbax checkpoint.
 *   **Limitation**: Only stateless components (such as XLA computations) are
     restorable. Stateful components (such as [[pathways-sidecar]] / Colocated
-    Python) cannot use transparent HBM Suspend-Resume and fall back to Elastic
-    Training or full JobSet restart.
+    Python via `jax/experimental/colocated_python/api.py`) cannot use
+    transparent HBM Suspend-Resume and fall back to Elastic Training or full
+    JobSet restart. When elasticity is disabled (`--num_elastic_instances` not
+    set), keep the required Kubernetes native-sidecar `initContainers`
+    `restartPolicy: Always` on `colocated-python-sidecar`
+    ([[pathways-sidecar]]), and prevent indefinite in-place container-restart
+    hangs by setting Pod `restartPolicy: Never` and `backoffLimit: 0` on the
+    worker Job template or configuring `step-timebomb` to abort `pathways-head`
+    (see *Non-Elastic Pathways Interruption Behavior* below).
 
 ### 2. Elastic Training (`pathwaysutils.elastic.manager.Manager`)
 
@@ -60,6 +68,28 @@ persistent checkpointing:
     `manager.maybe_reshard_down()` restores from the host-memory snapshot if a
     complete replica survives, or falls back to the persistent [[orbax]]
     checkpoint on GCS.
+
+*   **Configuration Requirements**:
+
+    *   Pass `--num_elastic_instances=<NUM_SLICES>` on `pathways-proxy`.
+    *   Build the JAX device mesh from `elastic_manager.active_devices` rather
+        than `jax.devices()` (which returns all initial devices including
+        failed/inactive slices), and construct
+        `grain.experimental.ElasticIterator` directly over an unbatched,
+        unsharded Grain `MapDataset` or `IterDataset` (it handles sharding and
+        batching internally).
+    *   Configure `@elastic_manager.elastic_retry` with
+        `minimum_slice_count=None` for pause-and-resume or
+        `minimum_slice_count < total_slice_count` for replica-axis resize
+        (scaling back up via `available_inactive_slices` and
+        `active_slice_indices`).
+    *   For `ocp.v1.training.pathways.Snapshotter(replica_axis_index=0)`
+        (`orbax-checkpoint >= 0.12.6`), ensure arrays are replicated along
+        `replica_axis_index` across at least 2 slices and use `jax.lax.scan` for
+        repeated layers (~450+ un-scanned PyTree leaves add ~3–4 ms/leaf
+        controller dispatch and ~0.3 ms/leaf host-buffer pinning latency during
+        snapshotting and restore, which can trip step watchdogs such as
+        [[step-timebomb-watchdog]]).
 
 *   **Key Parameters**:
 

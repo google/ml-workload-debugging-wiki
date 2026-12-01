@@ -8,8 +8,9 @@ tags:
 - training
 - triage
 created: 2026-06-11
-updated: 2026-10-16
+updated: 2026-11-23
 ---
+
 
 
 ## Overview
@@ -92,6 +93,28 @@ Pathways compiler. Pass XLA compiler flags (including `--xla_dump_to`) to the
 `pathways-proxy` container via its container `args:` in the JobSet manifest or
 `--pathways-proxy-args` in `gcluster`.
 
+## Multi-Slice Slowdowns: Megascale XLA (MXLA) Cloud Monitoring Metrics
+
+When a multi-slice Pathways workload runs slower than expected without crashing,
+query the Megascale XLA (MXLA) metrics in Cloud Monitoring (`k8s_container`) to
+bisect DCN network congestion, straggling slices, and host input bottlenecks:
+
+*   **`kubernetes.io/container/multislice/network/dcn_transfer_latencies`**:
+    Measures DCN transfer latency across slices. A spike in the 95th+ percentile
+    across slices indicates an inter-slice DCN network bottleneck rather than a
+    TPU compute issue.
+*   **`kubernetes.io/container/multislice/network/collective_end_to_end_latencies`**:
+    Measures end-to-end MXLA collective operation latency across slices. If
+    `collective_end_to_end_latencies` is elevated while `dcn_transfer_latencies`
+    remains normal, a straggling host or stalled slice is delaying entry into
+    the collective barrier (check leader workers `completion-index="0"` for
+    `"The host that have no TPU program running:"`).
+*   **`kubernetes.io/container/multislice/accelerator/host_to_device_transfer_latencies`
+    &
+    `kubernetes.io/container/multislice/accelerator/device_to_host_transfer_latencies`**:
+    Elevated H2D latency points to host CPU or GCS input pipeline bottlenecks;
+    elevated D2H latency points to host offloading or checkpointing stalls.
+
 ## Common Configuration & Runtime Signatures
 
 *   **Benign Warning (`GetTopologyForDevices`)**: `UNIMPLEMENTED:
@@ -105,10 +128,28 @@ Pathways compiler. Pass XLA compiler flags (including `--xla_dump_to`) to the
     `--gcs_scratch_location` prefix across workloads and delete stale `Delete`
     lifecycle rules on the bucket.
 
+*   **Missing GCS Scratch Bucket or Bucket Permissions
+    (`The specified bucket does not exist`)**: `INVALID_ARGUMENT: Permanent
+    error, with a last message of The specified bucket does not exist.; Error
+    while initializing persistent cache storage gcs` on `pathways-rm` or
+    `pathways-worker` occurs when the bucket passed to `--gcs_scratch_location`
+    / `--pathways_gcs_location` does not exist or the workload service account
+    lacks the required persistent cache GCS permissions (`storage.buckets.get`
+    and `storage.buckets.update` to check bucket existence and attach the cache
+    TTL lifecycle policy, plus `storage.objects.list`, `storage.objects.create`,
+    and `storage.objects.get`— note that `roles/storage.objectUser` alone does
+    not grant `storage.buckets.get` or `storage.buckets.update`).
+
 *   **IFRT Protocol Version Mismatch**: `IFRT Proxy client and server failed to
     agree on the protocol version; supported versions: client = [1, 1], server =
     [3, 14]` indicates the JAX client image is out of sync with the
     `pathways-proxy` image (`jax-<version>`). Align both container versions.
+
+*   **Client `LocalProxy` `unbound_message` Import Error**: `TypeError:
+    LocalProxy.__init__() got an unexpected keyword argument 'unbound_message'`
+    after importing `pathwaysutils` is caused by an outdated `Flask` /
+    `Werkzeug` pair in the client container
+    (`pip install --upgrade "flask>=2.2,<4.0" "Werkzeug>=2.2,<4.0"`).
 
 *   **Worker `SIGTERM` + `RESOURCE_EXHAUSTED`**: A worker receiving `SIGTERM`
     accompanied by `RESOURCE_EXHAUSTED` in worker logs indicates a TPU HBM
