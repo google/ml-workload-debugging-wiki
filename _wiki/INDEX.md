@@ -174,7 +174,7 @@
 - [Superslicing and Subslicing](concepts/superslicing-subslicing.md): **Superslicing** and **Subslicing** are advanced resource allocation and scheduling strategies enabled by AI Hypercomputer to optimize the...
 - [KubeDNS](concepts/kubedns.md): KubeDNS (or CoreDNS depending on GKE version/configuration) is the default centralized DNS engine used in GKE for internal service discovery and DNS resolution.
 - [ECC Errors](concepts/ecc-errors.md): Error Correcting Code (ECC) errors occur when data corruption is detected in the TPU's memory systems, most notably in the High Bandwidth Memory (HBM) associated with the TPU ASIC.
-- [AI Hypercomputer](concepts/ai-hypercomputer.md): AI Hypercomputer: direct, persistent GKE instance <-> physical hardware mapping that replaces Queued Resources and TPU CLH.
+- [AI Hypercomputer](concepts/ai-hypercomputer.md): AI Hypercomputer: direct, persistent GKE instance <-> physical hardware mapping that replaces Queued Resources and Cluster Lifecycle Handler.
 - [Network and TPU Stacks](concepts/network-and-tpu-stacks.md): TPU workloads rely on a complex stack of software and hardware for execution and communication.
 - [Known-Bad Cubes (Healthy in GKE, Failing a Class of Workload)](concepts/known-bad-cubes.md): HEALTHY cubes that keep failing one workload class (e.g. DCN multislice) but serve others; record with evidence and expose to the scheduler instead of per-user NotIn lists.
 - [GKE Details](concepts/gke-architecture.md): Google Kubernetes Engine (GKE) supports running TPU workloads. It introduces specific abstractions to manage these workloads.
