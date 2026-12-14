@@ -9,6 +9,7 @@ created: 2026-09-15
 updated: 2026-10-15
 ---
 
+
 # TensorCore
 
 ## Overview
@@ -48,7 +49,7 @@ the primary timeline for "what was this chip doing when progress stopped".
     subsystem.
 
 -   **Log Identification**: Logs identify a core by mesh coordinate plus core
-    index, e.g. `3x2x2_TC1` or `5x15x3_TC0` — the coordinate is the chip
+    index, e.g. `3x2x2_TC1` or `v9.5x15x3_TC0` — the coordinate is the chip
     position in the ICI topology, the suffix the core.
 
 -   **Lifecycle Events**: Per-step lifecycle events

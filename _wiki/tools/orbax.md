@@ -2,12 +2,9 @@
 title: Orbax Tips and Tricks
 type: tool
 internal_only: false
-tags:
-- tpu
-- pathways
-- training
+tags: [tpu, pathways, training]
 created: 2026-05-13
-updated: 2026-10-16
+updated: 2026-11-11
 ---
 
 
@@ -21,19 +18,29 @@ scale-down.
 
 ## Common Use Cases in Debugging
 
-### Pathways Distributed Checkpointing (`ENABLE_PATHWAYS_PERSISTENCE=1`)
+### Pathways Distributed Checkpointing (`ENABLE_PATHWAYS_PERSISTENCE=1` & `CloudPathwaysArrayHandler`)
 
 In Pathways single-controller workloads, reading or writing full model
-checkpoints through the single CPU controller creates a severe DCN bottleneck.
-Setting `ENABLE_PATHWAYS_PERSISTENCE=1` on the workload container instructs
-Orbax (`orbax.checkpoint.CheckpointManager`) to use the Pathways Persistence API
-and [[pathways-sidecar]](Colocated Python) so each TPU worker host reads and
-writes its own array shards directly to and from Cloud Storage (`gs://`).
+checkpoints through the single CPU controller creates a severe DCN bottleneck
+and can stall host-to-device transfers in `pathways-proxy`
+(`Still waiting to acquire semaphore for destination ... to send Chunk`, worker
+`Recv completion error`, and gRPC `GOAWAY` `ping_timeout` / `settings_timeout`;
+see [[ifrt-proxy-terminated]] and [[pathways-debugging-principles]]). Setting
+`ENABLE_PATHWAYS_PERSISTENCE=1` on the workload container and calling
+`pathwaysutils.initialize()` **before** creating the Orbax `CheckpointManager`
+(`orbax.checkpoint.CheckpointManager`) registers the Pathways checkpoint handler
+(`CloudPathwaysArrayHandler`) and uses [[pathways-sidecar]](Colocated Python) so
+each TPU worker host reads and writes its own array shards directly to and from
+Cloud Storage (`gs://`) without routing checkpoint bytes through
+`pathways-proxy`.
 
-### Slow In-Memory Checkpoint Time
+### Slow In-Memory Checkpoint Time & Premapped Buffer Sizing After Restore
 
 **Symptom**: Orbax in-memory checkpointer takes an unexpectedly long time (e.g.,
-up to 300 seconds) to block. It should typically take 3 seconds or less.
+up to 300 seconds) to block (it should typically take 3 seconds or less), or
+steady-state training suffers a 3.5x–6x [[slow-step-time]] regression
+immediately after restoring a large checkpoint
+(`Allocator failed to allocate: ... Free: 0 Peak: 0`).
 
 **Example Log Message**:
 
@@ -41,19 +48,27 @@ up to 300 seconds) to block. It should typically take 3 seconds or less.
 I0528 00:33:52.689874 133463539525632 checkpointer_orbax_emergency.py:761] In-mem ckpt blocking time is 308.148077s.
 ```
 
-**Mitigation**: This issue may be resolved by setting the
-`TPU_PREMAPPED_BUFFER_SIZE` to be large enough to host the full checkpoints on
-the host. Set the following environment variables and flags:
+**Mitigation & Sizing Rule of Thumb**: During Orbax checkpoint restore,
+[[megascale]] broadcasts large buffers (`7 MiB`, `14 MiB`) that carve linear
+pre-mapped memory into large slab buckets in `BlockAllocator` that cannot be
+split or reused by smaller (`1.5 MiB` / `2 MiB` slab) steady-state training
+collectives. Configure `TPU_PREMAPPED_BUFFER_SIZE`,
+`TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES`, and
+`--megascale_grpc_premap_memory_bytes` to exceed
+**`per-host checkpoint size + gradient size`**, or **`2x` the per-host
+checkpoint size** as a safe default (e.g., `34359738368` / `32 GiB` for smaller
+checkpoints, or `137438953472` / `128 GiB` for a `~38 GiB` per-host checkpoint
+on large multi-slice TPU7x workloads; see [[megascale-performance-tuning]]):
 
 ```bash
-export TPU_PREMAPPED_BUFFER_SIZE=34359738368
-export TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES=34359738368
+export TPU_PREMAPPED_BUFFER_SIZE=137438953472
+export TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES=137438953472
 ```
 
-In addition, also set:
+In addition, also set in XLA flags / `LIBTPU_INIT_ARGS`:
 
 ```bash
-megascale_grpc_premap_memory_bytes=34359738368
+--megascale_grpc_premap_memory_bytes=137438953472
 ```
 
 ### Checkpoint Corruption & Incomplete Checkpoints
@@ -90,6 +105,29 @@ checkpoint.
 *   **Fallback to Previous Checkpoint**: If an unfinalized directory blocks
     restore, reload `_checkpoints` or fall back to the previous finalized
     checkpoint directory.
+
+*   **Silent 1–2+ Hour Stall on
+    `Specified 'force': removing existing directory.`**: When resuming into a
+    GCS path with a partial prior checkpoint directory over a flat-namespace
+    (non-HNS) bucket, Orbax executes a synchronous sequential `rmtree` that
+    stalls silently for hours. Run `gsutil -m rm -rf` on the incomplete
+    directory before restart, use an HNS bucket, or upgrade Orbax past the
+    rename-instead-of-delete and HNS auto-detect fixes.
+
+*   **Reused `run_name` Auto-Resuming Past Final Step**: Reusing `run_name` or a
+    shared GCS path auto-resumes an old checkpoint past the configured final
+    step (`ValueError: Profiling requested but initial profiling step set past
+    training final step`); append a unique UUID suffix or clean the output path.
+
+*   **Worker Host RAM OOM via `/tmp/sidecar` Double-Copy**: During checkpoint
+    save with Colocated Python, workers and `colocated-python-sidecar` can
+    double-copy state into `/tmp/sidecar` `tmpfs` and trigger simultaneous
+    worker `OOMKilled` (`Exit 137`); see [[pathways-worker-host-oom]].
+
+*   **Cross-Slice `pinned_host` `Snapshotter.load` `SIGABRT`**: Surviving worker
+    `Exit 134`
+    (`Attempting to decrease reference on a buffer with zero reference count`);
+    see [[elastic-reshard-pytree-mismatch]].
 
 ### Shape & PyTree Mismatches during Restore
 
@@ -176,13 +214,19 @@ checkpoint hangs, always explicitly attribute the blocked coordinator to
 
 -   **Playbooks**:
     -   [[general-ml-debugging]]
+    -   [[megascale-performance-tuning]]
+    -   [[pathways-debugging-principles]]
 -   **Concepts**:
     -   [[known-issues]]
+    -   [[megascale]]
     -   [[pathways]]
     -   [[pathways-sidecar]]
 -   **Symptoms**:
     -   [[elastic-reshard-pytree-mismatch]]
+    -   [[ifrt-proxy-terminated]]
     -   [[incomplete-checkpoint-restore]]
     -   [[megascale-hang]]
+    -   [[pathways-worker-host-oom]]
+    -   [[slow-step-time]]
 -   **Entities**:
     -   [[maxtext]]

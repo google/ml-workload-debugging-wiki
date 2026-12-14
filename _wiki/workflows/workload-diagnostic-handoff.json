@@ -1,7 +1,7 @@
 {
   "title": "Workload Diagnostic Handoff",
   "type": "workflow",
-  "description": "End-to-end diagnostic handoff workflow that executes /troubleshoot to gather findings, verifies destination bucket access, converts triage state, scaffolds GCS repositories, generates manifests and Two-Level Failure Tables, sanitizes payloads, publishes the package and verifies the bucket holds real content, stages partner issue updates, and arms automated background monitoring.",
+  "description": "End-to-end diagnostic handoff workflow that executes /troubleshoot to gather findings, verifies destination bucket access, converts triage state, scaffolds GCS repositories, generates manifests and Two-Level Failure Tables, sanitizes payloads, publishes the package and verifies the bucket holds real content, stages partner issue tracker updates, and arms automated background monitoring.",
   "internal_only": false,
   "tags": [
     "triage",
@@ -52,6 +52,6 @@
     "render-handoff-readmes": "Renders INCIDENT_OVERVIEW.md, README.md, jobs/<workload>/JOB_README.md and jobs/<workload>/README.md in strict 7-bit ASCII into the same staging --output_dir.",
     "post-partner-issue-comment": "Renders the update for the Partner Issue Tracker and prints the issue link for the operator to paste. requires_approval; runs only after verify-handoff-package returns VERIFIED.",
     "upload-handoff-package": "Uploads the staging tree to gs://<bucket>/<storage_key>/. All-or-nothing: refuses if a required file is missing or any file is empty, placeholder-only, or invalid JSON.",
-    "verify-handoff-package": "Lists the published bucket and must return VERIFIED before the partner issue comment is staged or monitoring is armed. INCOMPLETE or VERIFY_FAILED stops the handoff."
+    "verify-handoff-package": "Lists the published bucket and must return VERIFIED before the partner issue tracker comment is staged or monitoring is armed. INCOMPLETE or VERIFY_FAILED stops the handoff."
   }
 }

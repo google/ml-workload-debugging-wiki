@@ -191,6 +191,133 @@ _NODE_OR_BLOCK_RE = re.compile(
 )
 _NODE_NAME_ITEM_RE = re.compile(r'resource\.labels\.node_name="([^"]+)"')
 
+CONTAINER_ROLES = (
+    "all",
+    "user-workload",
+    "pathways-rm",
+    "proxy",
+    "workers",
+    "leader-workers",
+    "colocated-python-sidecar",
+)
+
+_CLOUD_LOGGING_SEVERITIES = frozenset({
+    "DEFAULT",
+    "DEBUG",
+    "INFO",
+    "NOTICE",
+    "WARNING",
+    "ERROR",
+    "CRITICAL",
+    "ALERT",
+    "EMERGENCY",
+})
+
+_ROLE_CONTAINER_CLAUSES = types.MappingProxyType({
+    "user-workload": (
+        'resource.labels.container_name!="pathways-rm" AND '
+        'resource.labels.container_name!="pathways-proxy" AND '
+        'resource.labels.container_name!="pathways-worker" AND '
+        'resource.labels.container_name!="colocated-python-sidecar"'
+    ),
+    "pathways-rm": (
+        '(resource.labels.container_name="pathways-rm" OR '
+        'resource.labels.pod_name:"-rm-0")'
+    ),
+    "proxy": (
+        '(resource.labels.container_name="pathways-proxy" OR '
+        'resource.labels.pod_name:"-proxy-0")'
+    ),
+    "workers": (
+        '(resource.labels.container_name="pathways-worker" OR '
+        'resource.labels.container_name="worker")'
+    ),
+    "leader-workers": (
+        '(resource.labels.container_name="pathways-worker" OR '
+        'resource.labels.container_name="worker") AND '
+        'labels."k8s-pod/batch_kubernetes_io/job-completion-index"="0"'
+    ),
+    "colocated-python-sidecar": (
+        'resource.labels.container_name="colocated-python-sidecar"'
+    ),
+})
+
+_ROLE_DEFAULT_TERMS = types.MappingProxyType({
+    "user-workload": (
+        '"completed step" OR "XPK Start" OR "XPK End" OR "started goodput" OR '
+        '"Final goodput" OR "Restoring checkpoint" OR '
+        '"[process=0] [sync] Finished load" OR '
+        '"Shutting down cumulative goodput process" OR "commit_success" OR '
+        '"removing existing directory" OR '
+        "\"Specified 'force': removing existing directory\" OR "
+        '"Specified `force`: removing existing directory" OR '
+        '"Profile has already been started" OR "sidecar._get_next" OR '
+        '"PlacementDataLoss" OR "insufficient unused quota" OR '
+        '"Fatal Python error:" OR "Dict key mismatch" OR "zarr" OR '
+        '"step-timebomb" OR "RemoteIterator" OR "DATA_LOSS" OR '
+        '"Cannot access content" OR "403" OR '
+        '"jax.errors.JaxRuntimeError" OR "Unable to initialize backend" OR '
+        '"Connecting to IFRT proxy server" OR "RESOURCE_EXHAUSTED" OR '
+        '"Check failed:" OR "CivetException" OR "Connection refused" OR '
+        '"Traceback (most recent call last)" OR "SIGSEGV" OR "SIGABRT" OR '
+        '"SIGILL"'
+    ),
+    "pathways-rm": (
+        '"Build label" OR "Pathways Server serving on" OR "now ready" OR '
+        '"slice ready" OR "Slices Now Ready" OR "New slice available" OR '
+        '"slices available" OR "is unplaced" OR '
+        '"Sufficient slices active" OR "Setting new slice event" OR '
+        '"remaining assignable" OR "Job cancelled due to" OR '
+        '"expected topology" OR "Expected slice size" OR '
+        '"Newly added slice topology" OR "Unable to init placement" OR '
+        '"PlacementDataLoss" OR "Executing zero-RAM scale-up" OR '
+        '"PlaceSlice() failed" OR "insufficient unused quota" OR '
+        '"Megascale detects a hang" OR "HANG_DETECTED" OR '
+        '"CivetException" OR "Connection refused" OR '
+        '"Memory cgroup out of memory" OR "Killed process" OR '
+        '"SIGSEGV" OR "SIGABRT" OR "Check failed" OR "RET_CHECK failure"'
+    ),
+    "proxy": (
+        '"IFRT proxy server started" OR "IFRT proxy server was terminated" OR '
+        '"Starting new IFRT session" OR "Connection refused" OR '
+        '"not yet heard from" OR "Build label" OR "EADDRINUSE" OR '
+        '"Still waiting to acquire semaphore" OR "GOAWAY" OR '
+        '"failed to agree on the protocol version" OR '
+        '"UpdateAffectedComponent" OR "Unable to init placement" OR '
+        '"slices available" OR "is unplaced" OR '
+        '"PlacementDataLoss" OR "Executing zero-RAM scale-up" OR '
+        '"Megascale detects a hang" OR "HANG_DETECTED" OR '
+        '"CivetException" OR "SIGSEGV" OR "SIGABRT" OR "Check failed"'
+    ),
+    "workers": (
+        '"The host that have no TPU program running:" OR '
+        '"Megascale hang detected" OR "Megascale detects a hang" OR '
+        '"HANG_DETECTED" OR "FAILED_PRECONDITION" OR '
+        '"jax.errors.JaxRuntimeError" OR "Recv completion error" OR '
+        '"RET_CHECK failure" OR "Check failed:" OR "CivetException" OR '
+        '"Connection refused" OR "EADDRINUSE" OR '
+        '"Memory cgroup out of memory" OR "Killed process" OR '
+        '"SIGSEGV" OR "SIGABRT" OR "SIGILL" OR "RESOURCE_EXHAUSTED"'
+    ),
+    "leader-workers": (
+        '"The host that have no TPU program running:" OR '
+        '"Megascale hang detected" OR "Megascale detects a hang" OR '
+        '"HANG_DETECTED" OR "FAILED_PRECONDITION" OR '
+        '"jax.errors.JaxRuntimeError" OR "Recv completion error" OR '
+        '"RET_CHECK failure" OR "Check failed:" OR "CivetException" OR '
+        '"Connection refused" OR "EADDRINUSE" OR '
+        '"Memory cgroup out of memory" OR "Killed process" OR '
+        '"SIGSEGV" OR "SIGABRT" OR "SIGILL" OR "RESOURCE_EXHAUSTED"'
+    ),
+    "colocated-python-sidecar": (
+        '"sidecar._get_next" OR "Profile has already been started" OR '
+        '"Fatal Python error:" OR "Traceback (most recent call last)" OR '
+        '"SIGSEGV" OR "SIGABRT" OR "SIGILL" OR "Check failed:" OR '
+        '"Memory cgroup out of memory" OR "Killed process" OR '
+        '"RESOURCE_EXHAUSTED"'
+    ),
+})
+
 
 def _compact_large_filter_extra(
     cleaned_extra: str,
@@ -247,6 +374,31 @@ def _compact_large_filter_extra(
   return compacted[:max_chars]
 
 
+_FIELD_PAREN_OR_RE = re.compile(
+    r'([A-Za-z0-9_.:"-]+)(=|:)\(\s*("(?:[^"\\]|\\.)*"'
+    r'(?:\s+OR\s+"(?:[^"\\]|\\.)*")+)\s*\)'
+)
+
+
+def _expand_field_paren(match: re.Match[str]) -> str:
+  """Expands `field=(a OR b)` into `(field=a OR field=b)`."""
+  field, op, inner = match.group(1), match.group(2), match.group(3)
+  vals = [part.strip() for part in inner.split(" OR ") if part.strip()]
+  if len(vals) <= 1:
+    return match.group(0)
+  return "(" + " OR ".join(f"{field}{op}{v}" for v in vals) + ")"
+
+
+def _normalize_filter_extra(raw_extra: str) -> str:
+  """Sanitizes common Cloud Logging filter_extra syntax hazards."""
+  cleaned = re.sub(r"\s+AND\s+\(\s*\)", "", raw_extra or "").strip()
+  cleaned = re.sub(r"^(?:AND\s+)+|(?:\s+AND)+$", "", cleaned).strip()
+  if not cleaned or cleaned == "()":
+    return ""
+
+  return _FIELD_PAREN_OR_RE.sub(_expand_field_paren, cleaned)
+
+
 def build_logging_filter(
     project_id: str,
     resource_type: str = "k8s_container",
@@ -259,17 +411,19 @@ def build_logging_filter(
     selector: str = "",
     cluster: str = "",
     namespace: str = "default",
+    container_role: str = "all",
+    severity_filter: str = "",
 ) -> str:
   """Builds a Cloud Logging filter.
 
   `selector` is the workload-selection clause, normally from
-  log_query.choose_workload_selector (the indexed JobSet label, or the
+  log_query.choose_workload_selector (the indexed JobSet/LWS label, or the
   substring fallback). Without one the substring form is used.
 
   Args:
     project_id: GCP project ID the logs belong to.
     resource_type: Cloud Logging monitored resource type.
-    workload_name: Workload (JobSet) name; empty for no workload clause.
+    workload_name: Workload (JobSet/LWS) name; empty for no workload clause.
     start_time_str: Inclusive lower timestamp bound; empty for none.
     end_time_str: Inclusive upper timestamp bound; only applied together with
       `start_time_str`.
@@ -279,6 +433,10 @@ def build_logging_filter(
     selector: Workload-selection clause (see above).
     cluster: GKE cluster name to scope k8s_container logs to.
     namespace: Kubernetes namespace to scope k8s_container logs to.
+    container_role: Optional Pathways container role preset (`all`,
+      `user-workload`, `pathways-rm`, `proxy`, `workers`, `leader-workers`,
+      `colocated-python-sidecar`).
+    severity_filter: Optional minimum Cloud Logging severity (e.g. `ERROR`).
 
   Returns:
     The clauses joined with ` AND `.
@@ -287,6 +445,7 @@ def build_logging_filter(
       f'resource.type="{resource_type}"',
       f'resource.labels.project_id="{project_id}"',
   ]
+  norm_role = (container_role or "all").strip().lower()
   if resource_type == "k8s_container" and workload_name:
     filter_parts.extend(log_query.scope_clauses(cluster, namespace))
     filter_parts.append(selector or log_query.substring_selector(workload_name))
@@ -296,18 +455,29 @@ def build_logging_filter(
           ' resource.labels.pod_name:"-pathways-head" OR'
           ' resource.labels.pod_name:"-pwhd" OR'
           ' resource.labels.pod_name:"-slice-0-job-0" OR'
-          ' resource.labels.pod_name:"-job-0-")'
+          ' resource.labels.pod_name:"-job-0-" OR'
+          f' resource.labels.pod_name="{workload_name}-0")'
       )
-  if restart_attempt >= 0:
+    if norm_role in _ROLE_CONTAINER_CLAUSES:
+      filter_parts.append(_ROLE_CONTAINER_CLAUSES[norm_role])
+  if restart_attempt >= 0 and log_query.LWS_LABEL not in selector:
     filter_parts.append(
         'labels."k8s-pod/jobset_sigs_k8s_io/restart-attempt":'
         f' "{restart_attempt}"'
     )
-  if filter_extra:
-    cleaned_extra = re.sub(r"\s+AND\s+\(\s*\)", "", filter_extra).strip()
-    cleaned_extra = re.sub(
-        r"^(?:AND\s+)+|(?:\s+AND)+$", "", cleaned_extra
-    ).strip()
+  if severity_filter:
+    sev_upper = severity_filter.strip().upper()
+    if sev_upper in _CLOUD_LOGGING_SEVERITIES:
+      filter_parts.append(f"severity>={sev_upper}")
+    elif sev_upper == "FATAL":
+      filter_parts.append("severity>=CRITICAL")
+
+  effective_extra = filter_extra
+  if not effective_extra and norm_role in _ROLE_DEFAULT_TERMS:
+    effective_extra = _ROLE_DEFAULT_TERMS[norm_role]
+
+  if effective_extra:
+    cleaned_extra = _normalize_filter_extra(effective_extra)
     if cleaned_extra and cleaned_extra != "()":
       cleaned_extra = _compact_large_filter_extra(cleaned_extra)
       if not _has_matching_outer_parens(cleaned_extra):
@@ -383,10 +553,10 @@ def _execute_via_sdk(project_id, query_filter, limit, order):
 
   Falling back is reserved for credential problems: the client authenticates
   with Application Default Credentials while gcloud may carry different ones
-  (an account, or an `auth/authorization_token_file` authentication
-  token), so an SDK permission refusal says nothing about what gcloud can
-  read. The gcloud result is authoritative and raises on failure. Every other
-  SDK failure raises LoggingQueryError -- never an empty list.
+  (an account, or an `auth/authorization_token_file` inspection token), so an
+  SDK permission refusal says nothing about what gcloud can read. The gcloud
+  result is authoritative and raises on failure. Every other SDK failure
+  raises LoggingQueryError -- never an empty list.
 
   Args:
     project_id: GCP project ID to read from.
@@ -455,6 +625,7 @@ def execute_logging_query(
     location: str = "",
     view: str = "",
     order: str = "asc",
+    timeout: float | None = None,
 ) -> list[dict[str, Any]]:
   """Returns matching entries; raises log_query.LoggingQueryError on failure.
 
@@ -470,21 +641,27 @@ def execute_logging_query(
     location: Location of `bucket`.
     view: Log view within `bucket`.
     order: "asc" for oldest first, "desc" for newest first.
+    timeout: Optional per-query subprocess timeout in seconds.
 
   Returns:
     The matching log entries, each with a `payload` key.
   """
-  if _HAS_GCLOUD_SDK and not (bucket or location or view):
+  if _HAS_GCLOUD_SDK and not (bucket or location or view) and timeout is None:
     sdk_results = _execute_via_sdk(project_id, query_filter, limit, order)
     if sdk_results is not None:
       return sdk_results
 
+  read_kwargs: dict[str, Any] = {
+      "extra_args": _bucket_args(bucket, location, view),
+  }
+  if timeout is not None:
+    read_kwargs["timeout"] = timeout
   raw_entries = log_query.read_entries(
       project_id,
       query_filter,
       limit,
       order,
-      extra_args=_bucket_args(bucket, location, view),
+      **read_kwargs,
   )
   return _normalize_cli_entries(raw_entries)
 
@@ -516,8 +693,12 @@ def analyze_workload(
     start_time: str | None = None,
     end_time: str | None = None,
     limit: int = 500,
+    cluster: str = "",
+    namespace: str = "",
+    verify_when_empty: bool = False,
 ) -> dict[str, Any]:
   """Analyzes workload logs and extracts error events."""
+  _, clean_workload = log_query.parse_workload_spec(workload_name)
   time_filter = ""
   if start_time and end_time:
     time_filter = (
@@ -526,19 +707,19 @@ def analyze_workload(
   elif start_time:
     time_filter = f' AND timestamp >= "{start_time}"'
 
+  scope_parts = log_query.scope_clauses(cluster, namespace)
+  scope_filter = (" AND " + " AND ".join(scope_parts)) if scope_parts else ""
+
   now_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
   report: dict[str, Any] = {
-      "workload_name": workload_name,
+      "workload_name": clean_workload,
       "project_id": project_id,
       "timestamp_analyzed": now_ts,
       "stage_1_scheduling_admitted": True,
       "stage_2_pods_running": True,
-      # Seeded as INCONCLUSIVE, not as success. These two queries only ever
-      # find *failure* events, so an empty result is ambiguous: either nothing
-      # went wrong, or the query reached nothing (a window outside gcloud's
-      # default freshness returns zero with exit 0). Asserting success from an
-      # empty result turns an unreachable query into a clean bill of health.
-      # `window_applied` records which of the two it was.
+      # Seeded as INCONCLUSIVE, never ALL_PODS_SCHEDULED_AND_RUNNING when 0
+      # failure events are returned unless positive container-log evidence
+      # confirms the pods actually logged.
       "overall_status": "INCONCLUSIVE_NO_EVENTS_FOUND",
       "window_applied": bool(start_time or end_time),
       "events_examined": 0,
@@ -558,21 +739,23 @@ def analyze_workload(
   )
   stage1_query = (
       'logName:"/logs/events" AND resource.type="k8s_pod" '
-      f'AND resource.labels.pod_name:"{workload_name}-" '
-      f"AND ({stage1_reasons}){time_filter}"
+      f'AND resource.labels.pod_name:"{clean_workload}-"'
+      f"{scope_filter} AND ({stage1_reasons}){time_filter}"
   )
   stage2_reasons = (
       '(jsonPayload.reason="Failed" OR jsonPayload.reason="BackOff" OR '
       'jsonPayload.reason="FailedMount" OR '
       'jsonPayload.reason="ErrImagePull" OR '
-      'jsonPayload.reason="ImagePullBackOff" OR jsonPayload.message:"pull" OR '
+      'jsonPayload.reason="ImagePullBackOff" OR '
+      'jsonPayload.message:"Init:ImagePullBackOff" OR '
+      'jsonPayload.message:"pull" OR '
       'jsonPayload.message:"ImagePull" OR jsonPayload.message:"FailedMount") '
       'AND -jsonPayload.reason="Pulled" AND -jsonPayload.reason="Pulling"'
   )
   stage2_query = (
       'logName:"/logs/events" AND resource.type="k8s_pod" '
-      f'AND resource.labels.pod_name:"{workload_name}-" '
-      f"AND ({stage2_reasons}){time_filter}"
+      f'AND resource.labels.pod_name:"{clean_workload}-"'
+      f"{scope_filter} AND ({stage2_reasons}){time_filter}"
   )
 
   with futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -606,7 +789,11 @@ def analyze_workload(
       payload = entry.get("payload", {})
       reason = payload.get("reason", "UnknownStartupError")
       msg = payload.get("message", str(payload))
-      if "pull" in msg.lower() or "image" in msg.lower():
+      if (
+          "pull" in msg.lower()
+          or "image" in msg.lower()
+          or "init:imagepullbackoff" in msg.lower()
+      ):
         cat = f"ImagePull_{reason}"
         img_name = None
         img_match = re.search(r'image\s+"([^"]+)"', msg)
@@ -641,21 +828,88 @@ def analyze_workload(
   report["events_examined"] = len(stage1_entries) + len(stage2_entries)
 
   if report["stage_1_scheduling_admitted"] and report["stage_2_pods_running"]:
-    # No failure events. That is only a pass if the query was scoped to a real
-    # window; otherwise say so rather than implying the pods were healthy.
-    report["overall_status"] = (
-        "ALL_PODS_SCHEDULED_AND_RUNNING"
-        if report["window_applied"]
-        else "INCONCLUSIVE_NO_EVENTS_FOUND"
-    )
-    if not report["window_applied"]:
-      report["primary_root_cause"] = (
-          "No scheduling or startup failure events returned, but no time "
-          "window was supplied, so gcloud applied its 1-day default "
-          "freshness. For an "
-          "incident older than that this is an empty query, not a healthy "
-          "workload. Re-run with explicit start and end."
+    # Zero failure events alone is ambiguous: Kubernetes events expire quickly
+    # (~1h) and k8s_container logs expire after 30d. Only upgrade to
+    # ALL_PODS_SCHEDULED_AND_RUNNING if verify_when_empty confirms positive
+    # container-log activity; otherwise report INCONCLUSIVE or expired audit.
+    container_seen = False
+    audit_entries: list[dict[str, Any]] = []
+    if verify_when_empty:
+      container_query = (
+          'resource.type="k8s_container" '
+          f'AND resource.labels.pod_name:"{clean_workload}-"'
+          f"{scope_filter}{time_filter}"
       )
+      audit_query = (
+          f'logName:"projects/{project_id}/logs/'
+          'cloudaudit.googleapis.com%2Factivity" '
+          'AND (protoPayload.methodName:"pods.create" OR '
+          'protoPayload.methodName:"jobs.create" OR '
+          'protoPayload.methodName:"jobsets.create" OR '
+          'protoPayload.methodName:"pathwaysjobs.create") '
+          f'AND (protoPayload.resourceName:"{clean_workload}" OR '
+          f'protoPayload.request.metadata.name:"{clean_workload}")'
+          f"{time_filter}"
+      )
+      with futures.ThreadPoolExecutor(max_workers=2) as executor:
+        c_fut = executor.submit(
+            execute_logging_query, project_id, container_query, 1
+        )
+        a_fut = executor.submit(
+            execute_logging_query, project_id, audit_query, 5
+        )
+        container_seen = bool(c_fut.result())
+        audit_entries = a_fut.result()
+
+    if container_seen:
+      report["overall_status"] = "ALL_PODS_SCHEDULED_AND_RUNNING"
+      report["primary_root_cause"] = (
+          "No scheduling or startup failure events detected, and container "
+          "logs confirm pods ran."
+      )
+    elif audit_entries:
+      now_dt = datetime.datetime.now(datetime.timezone.utc)
+      is_expired = False
+      for a_entry in audit_entries:
+        ts_raw = a_entry.get("timestamp", "")
+        if ts_raw:
+          try:
+            if (now_dt - log_query.parse_ts(ts_raw)).days >= 30:
+              is_expired = True
+              break
+          except ValueError:
+            pass
+      if is_expired:
+        report["overall_status"] = "EXPIRED_CONTAINER_LOGS_AUDIT_ONLY"
+        report["primary_root_cause"] = (
+            "No events or k8s_container logs found, but 400-day cloudaudit"
+            " records exist >30d ago. Container logs expired; check Cloud"
+            " Logging or cloudaudit/Artifact Registry rather than assuming pods"
+            " ran."
+        )
+      else:
+        report["overall_status"] = "FAILED_STARTUP_NO_CONTAINER_LOGS"
+        report["failure_stage"] = "Stage 2a (Sandbox / ImagePull / Init)"
+        report["primary_root_cause"] = (
+            "Pod/Job creation found in cloudaudit without k8s_container logs "
+            "or retained failure events. Check Artifact Registry image tags "
+            "and native-sidecar initContainers."
+        )
+    else:
+      report["overall_status"] = "INCONCLUSIVE_NO_EVENTS_FOUND"
+      if not report["window_applied"]:
+        report["primary_root_cause"] = (
+            "No scheduling or startup failure events returned, and no time "
+            "window was supplied (gcloud defaulted to 1-day freshness). "
+            "Re-run with explicit --start and --end."
+        )
+      else:
+        report["primary_root_cause"] = (
+            "No scheduling or startup failure events matched"
+            " (events_examined=0). Zero events does not prove pods ran (k8s"
+            " event TTL or 30d retention may have expired); verify"
+            " k8s_container logs and 400-day cloudaudit."
+        )
 
   if (
       not report["stage_1_scheduling_admitted"]
@@ -765,6 +1019,39 @@ def parse_logs(entries: Any) -> list[dict[str, Any]]:
   return parsed_entries
 
 
+def apply_first_per_pod(
+    entries: list[dict[str, Any]], n: int
+) -> list[dict[str, Any]]:
+  """Keeps the first `n` entries and the last entry of each pod/container.
+
+  The last entry is always kept because a pod's fatal error is often its final
+  matching line, logged after routine or cascade lines.
+
+  Args:
+    entries: Parsed log entries in chronological/query order.
+    n: Number of leading entries to keep per (attempt, pod_name, container).
+
+  Returns:
+    Filtered list of entries in original order.
+  """
+  if n <= 0 or not entries:
+    return entries
+  indices_by_pod: dict[tuple[str, str, str], list[int]] = {}
+  for idx, entry in enumerate(entries):
+    key = (
+        str(entry.get("attempt", "0")),
+        str(entry.get("pod_name", "unknown-pod")),
+        str(entry.get("container_name", "unknown-container")),
+    )
+    indices_by_pod.setdefault(key, []).append(idx)
+  keep: set[int] = set()
+  for idx_list in indices_by_pod.values():
+    keep.update(idx_list[:n])
+    if len(idx_list) > n:
+      keep.add(idx_list[-1])
+  return [entries[i] for i in sorted(keep)]
+
+
 def mask_message(
     message_str: str,
     known_hostnames: list[str],
@@ -782,6 +1069,92 @@ def mask_message(
       spans, mask_segment_tool.DEFAULT_MASKED_TYPES, mask_counters
   )
   return masked_str, tokens_map
+
+
+_COORDINATOR_POD_RE = re.compile(
+    r"(-0-0(?:-|$)|-pathways-head|-pwhd|-slice-0-job-0|-job-0-|-head-|-orch-)",
+    re.IGNORECASE,
+)
+
+_NUMERIC_EXIT_CODE_RES = (
+    re.compile(r"\bEXIT_CODE\s*[=:]\s*(-?\d+)\b", re.IGNORECASE),
+    re.compile(r"\bexited\s*\(?code\s*[=:]?\s*(-?\d+)\)?", re.IGNORECASE),
+    re.compile(r"\bexit[ _]code\s*[=:]?\s*(-?\d+)\b", re.IGNORECASE),
+    re.compile(r"\breturncode\s*[=:]?\s*(-?\d+)\b", re.IGNORECASE),
+    re.compile(
+        r"\bProcess exited with (?:code |status )?(-?\d+)\b", re.IGNORECASE
+    ),
+    re.compile(r"\bterminated with exit code\s+(-?\d+)\b", re.IGNORECASE),
+    re.compile(r"\bexiting\s+(\d+)\b", re.IGNORECASE),
+)
+
+_SIGNAL_EXIT_PATTERNS = (
+    (re.compile(r"\bSIGILL\b|Signal 4\b", re.IGNORECASE), "132(SIGILL)"),
+    (
+        re.compile(
+            r"\bSIGABRT\b|Signal 6\b|Check failed:|WatchDog Timebomb",
+            re.IGNORECASE,
+        ),
+        "134(SIGABRT)",
+    ),
+    (
+        re.compile(
+            r"\bSIGKILL\b|Signal 9\b|OOMKilled|Stopping container",
+            re.IGNORECASE,
+        ),
+        "137(SIGKILL)",
+    ),
+    (
+        re.compile(
+            r"\bSIGSEGV\b|Signal 11\b|Segmentation fault", re.IGNORECASE
+        ),
+        "139(SIGSEGV)",
+    ),
+    (re.compile(r"\bSIGTERM\b|Signal 15\b", re.IGNORECASE), "143(SIGTERM)"),
+)
+
+
+def is_coordinator_pod(pod_name: str) -> bool:
+  """Returns True if pod_name matches a coordinator / Pathways head pod."""
+  return bool(_COORDINATOR_POD_RE.search(pod_name or ""))
+
+
+def extract_exit_codes_from_message(message: str) -> list[str]:
+  """Extracts numeric exit codes and POSIX signal codes from a log message."""
+  if not message:
+    return []
+  found: list[str] = []
+  for rx in _NUMERIC_EXIT_CODE_RES:
+    for m in rx.finditer(message):
+      code_str = m.group(1)
+      if code_str not in found:
+        found.append(code_str)
+  for sig_rx, sig_code in _SIGNAL_EXIT_PATTERNS:
+    if sig_rx.search(message) and sig_code not in found:
+      found.append(sig_code)
+  return found
+
+
+def extract_exit_codes_by_role(
+    entries: list[dict[str, Any]],
+) -> dict[str, list[str]]:
+  """Extracts exit codes split into coordinator vs culprit worker hosts/pods."""
+  coord_codes: list[str] = []
+  culprit_codes: list[str] = []
+  for entry in entries:
+    pod_name = str(entry.get("pod_name", ""))
+    msg = str(entry.get("message", ""))
+    codes = extract_exit_codes_from_message(msg)
+    if not codes:
+      continue
+    target = coord_codes if is_coordinator_pod(pod_name) else culprit_codes
+    for c in codes:
+      if c not in target:
+        target.append(c)
+  return {
+      "coordinator_exit_codes": coord_codes,
+      "culprit_host_exit_codes": culprit_codes,
+  }
 
 
 def main():
@@ -831,6 +1204,17 @@ def main():
       help="Log lookback duration in minutes (default 5)",
   )
   parser.add_argument(
+      "--lookback_days",
+      type=int,
+      default=0,
+      help="Lookback duration in days when --start is omitted (e.g. 180)",
+  )
+  parser.add_argument(
+      "--freshness",
+      default="",
+      help="Log freshness/lookback duration (e.g. 180d, 30d, 7d)",
+  )
+  parser.add_argument(
       "--coordinator_only",
       nargs="?",
       const=True,
@@ -878,13 +1262,61 @@ def main():
       ),
   )
   parser.add_argument(
-      "--cluster", default="", help="Optional GKE cluster name to scope to"
+      "--cluster",
+      "--cluster_name",
+      dest="cluster",
+      default="",
+      help="Optional GKE cluster name to scope to",
   )
   parser.add_argument(
       "--namespace", default="default", help="Kubernetes namespace"
   )
+  parser.add_argument(
+      "--max_concurrent_workers",
+      type=int,
+      default=8,
+      help=(
+          "Maximum concurrent workers for sliced Cloud Logging queries"
+          " (default 8)"
+      ),
+  )
+  parser.add_argument(
+      "--lws_name",
+      default="",
+      help=(
+          "Optional LeaderWorkerSet name (shorthand for "
+          "--workload_name=lws:<name>)"
+      ),
+  )
+  parser.add_argument(
+      "--container_role",
+      default="all",
+      choices=CONTAINER_ROLES,
+      help=(
+          "Optional Pathways container role filter: all, user-workload, "
+          "pathways-rm, proxy, workers, leader-workers, "
+          "colocated-python-sidecar"
+      ),
+  )
+  parser.add_argument(
+      "--first_per_pod",
+      type=int,
+      default=0,
+      help=(
+          "If > 0, keep only the first N matching entries and the last "
+          "matching entry per pod/container."
+      ),
+  )
 
   args = parser.parse_args()
+  if args.lws_name and not args.workload_name:
+    args.workload_name = f"lws:{args.lws_name}"
+  elif (
+      args.lws_name
+      and ":" not in args.workload_name
+      and args.workload_name == args.lws_name
+  ):
+    args.workload_name = f"lws:{args.lws_name}"
   try:
     _run(args)
   except log_query.LoggingQueryError as exc:
@@ -897,34 +1329,117 @@ def main():
     )
 
 
+def _normalize_ts_input(raw: str) -> str:
+  """Normalizes common timestamp strings to strict RFC3339 UTC when needed."""
+  val = (raw or "").strip()
+  if not val:
+    return ""
+  if re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+    return f"{val}T00:00:00Z"
+  candidate = val.replace(" ", "T", 1) if " " in val and "T" not in val else val
+  if re.fullmatch(
+      r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})",
+      candidate,
+  ):
+    return candidate
+  try:
+    return log_query.fmt_ts(log_query.parse_ts(candidate))
+  except ValueError:
+    return val
+
+
+def _parse_freshness_to_timedelta(
+    freshness_str: str,
+) -> datetime.timedelta | None:
+  """Parses a freshness string like '180d', '30d', '12h' into a timedelta.
+
+  Args:
+    freshness_str: Duration string composed of digits and an optional unit
+      suffix (`d`, `h`, `m`, or `s`; defaults to days when omitted).
+
+  Returns:
+    The parsed `datetime.timedelta`, or `None` if `freshness_str` is empty or
+    does not match the supported `<digits>[dhms]?` format.
+  """
+  if not freshness_str:
+    return None
+  val = freshness_str.strip().lower()
+  m = re.fullmatch(r"(\d+)([dhms]?)", val)
+  if not m:
+    return None
+  num, unit = int(m.group(1)), m.group(2)
+  if unit == "d" or not unit:
+    return datetime.timedelta(days=num)
+  elif unit == "h":
+    return datetime.timedelta(hours=num)
+  elif unit == "m":
+    return datetime.timedelta(minutes=num)
+  elif unit == "s":
+    return datetime.timedelta(seconds=num)
+  return None
+
+
 def _query_window(args):
   """The window the run will read, or None if only gcloud's default applies."""
-  if args.start:
-    end = args.end or log_query.fmt_ts(
+  start_norm = _normalize_ts_input(args.start)
+  end_norm = _normalize_ts_input(args.end)
+  if start_norm:
+    end = end_norm or log_query.fmt_ts(
         datetime.datetime.now(datetime.timezone.utc)
     )
-    if not args.full_window:
-      try:
-        start_dt = log_query.parse_ts(args.start)
+    try:
+      start_dt = log_query.parse_ts(start_norm)
+      end_dt = log_query.parse_ts(end)
+      if end_dt == start_dt:
+        end = log_query.fmt_ts(end_dt + datetime.timedelta(seconds=1))
         end_dt = log_query.parse_ts(end)
-        if (end_dt - start_dt).total_seconds() > 86400:
-          mins = args.duration_minutes or 5
-          clamped_start = end_dt - datetime.timedelta(minutes=mins)
-          sys.stderr.write(
-              f"WARNING: Requested window ({args.start} to {end}) spans > 1"
-              f" day; clamping to trailing {mins} minutes ("
-              f"{log_query.fmt_ts(clamped_start)} to {end})."
-              " --full_window=true is required for multi-day spans.\n"
-          )
-          return log_query.fmt_ts(clamped_start), end
-      except (ValueError, TypeError):
-        pass
-    return args.start, end
+    except (ValueError, TypeError):
+      start_dt = None
+      end_dt = None
+    if not args.full_window and start_dt and end_dt:
+      if (end_dt - start_dt).total_seconds() > 86400:
+        mins = args.duration_minutes or 5
+        clamped_start = end_dt - datetime.timedelta(minutes=mins)
+        sys.stderr.write(
+            f"WARNING: Requested window ({start_norm} to {end}) spans > 1"
+            f" day; clamping to trailing {mins} minutes ("
+            f"{log_query.fmt_ts(clamped_start)} to {end})."
+            " --full_window=true is required for multi-day spans.\n"
+        )
+        return log_query.fmt_ts(clamped_start), end
+    return start_norm, end
   if args.last_occurrence:
-    last = log_query.parse_ts(args.last_occurrence)
+    last = log_query.parse_ts(_normalize_ts_input(args.last_occurrence))
     mins = args.duration_minutes or 5
     start = last - datetime.timedelta(minutes=max(mins, 5))
     return log_query.fmt_ts(start), log_query.fmt_ts(last)
+  lookback_delta = None
+  if getattr(args, "lookback_days", 0) and args.lookback_days > 0:
+    lookback_delta = datetime.timedelta(days=args.lookback_days)
+  elif getattr(args, "freshness", ""):
+    lookback_delta = _parse_freshness_to_timedelta(args.freshness)
+
+  if lookback_delta is not None:
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    if end_norm:
+      try:
+        end_dt = log_query.parse_ts(end_norm)
+      except (ValueError, TypeError):
+        end_dt = now_utc
+    else:
+      end_dt = now_utc
+    start_dt = end_dt - lookback_delta
+    return log_query.fmt_ts(start_dt), log_query.fmt_ts(end_dt)
+  if end_norm:
+    try:
+      end_dt = log_query.parse_ts(end_norm)
+      mins = max(args.duration_minutes or 60, 5)
+      return (
+          log_query.fmt_ts(end_dt - datetime.timedelta(minutes=mins)),
+          end_norm,
+      )
+    except (ValueError, TypeError):
+      pass
   return None
 
 
@@ -957,7 +1472,209 @@ def _run_filter(
       selector=selector,
       cluster=args.cluster,
       namespace=args.namespace,
+      container_role=args.container_role,
+      severity_filter=args.severity_filter,
   )
+
+
+def _split_top_level_or_terms(expr: str) -> list[str]:
+  """Splits a filter_extra expression on top-level OR operators."""
+  cleaned = (expr or "").strip()
+  if _has_matching_outer_parens(cleaned):
+    cleaned = cleaned[1:-1].strip()
+  if " OR " not in cleaned:
+    return [cleaned] if cleaned else []
+  parts: list[str] = []
+  cur: list[str] = []
+  depth = 0
+  in_quotes = False
+  escape = False
+  i = 0
+  while i < len(cleaned):
+    ch = cleaned[i]
+    if escape:
+      cur.append(ch)
+      escape = False
+      i += 1
+      continue
+    if ch == "\\":
+      cur.append(ch)
+      escape = True
+      i += 1
+      continue
+    if ch == '"':
+      in_quotes = not in_quotes
+      cur.append(ch)
+      i += 1
+      continue
+    if not in_quotes:
+      if ch == "(":
+        depth += 1
+      elif ch == ")":
+        depth = max(0, depth - 1)
+      elif depth == 0 and cleaned[i : i + 4] == " OR ":
+        term = "".join(cur).strip()
+        if term:
+          parts.append(term)
+        cur = []
+        i += 4
+        continue
+    cur.append(ch)
+    i += 1
+  tail = "".join(cur).strip()
+  if tail:
+    parts.append(tail)
+  return parts
+
+
+def _fetch_window_with_fallback(
+    args: argparse.Namespace,
+    selector: str,
+    truncation: dict[str, Any],
+    win_start: str,
+    win_end: str,
+) -> list[dict[str, Any]]:
+  """Queries [win_start, win_end], retrying with smaller slices/limits on exit 75."""
+  slice_minutes = auto_slice_minutes(win_start, win_end, args.slice_minutes)
+  workers = max(1, args.max_concurrent_workers or 8)
+  extra_args = _bucket_args(args.bucket, args.location, args.view)
+  try:
+    if slice_minutes:
+      sliced = log_query.read_sliced(
+          args.project_id,
+          _run_filter(args, selector),
+          win_start,
+          win_end,
+          slice_minutes,
+          args.limit,
+          max_workers=workers,
+          order="asc",
+          extra_args=extra_args,
+      )
+      truncation["truncated"] = sliced["truncated"]
+      truncation["slices"] = sliced["slices"]
+      return _normalize_cli_entries(sliced["entries"])
+    return _fetch_logs_with_filter(
+        args,
+        selector,
+        truncation,
+        start_time_str=win_start,
+        end_time_str=win_end,
+    )
+  except log_query.LoggingQueryError as exc:
+    if exc.exit_code != log_query.EXIT_QUERY_FAILED:
+      raise
+    try:
+      span = log_query.parse_ts(win_end) - log_query.parse_ts(win_start)
+    except ValueError:
+      span = datetime.timedelta(0)
+    if span <= datetime.timedelta(minutes=30) and args.limit < 1000:
+      raise
+
+    fb_configs: list[tuple[int, int]] = []
+    if span > datetime.timedelta(minutes=30):
+      first_slice = 30 if (slice_minutes == 0 or slice_minutes > 30) else 15
+      fb_configs.append((first_slice, min(args.limit, 1000)))
+      fb_configs.append((15, min(args.limit, 500)))
+    else:
+      fb_configs.append((0, min(args.limit, 1000)))
+      fb_configs.append((15, min(args.limit, 500)))
+
+    last_exc = exc
+    for fb_slice, fb_limit in fb_configs:
+      if fb_slice == slice_minutes and fb_limit == args.limit:
+        continue
+      sys.stderr.write(
+          f"WARNING: Query failed ({exc}); retrying with"
+          f" slice_minutes={fb_slice}, limit={fb_limit}.\n"
+      )
+      try:
+        if fb_slice > 0:
+          sliced = log_query.read_sliced(
+              args.project_id,
+              _run_filter(args, selector),
+              win_start,
+              win_end,
+              fb_slice,
+              fb_limit,
+              max_workers=workers,
+              order="asc",
+              extra_args=extra_args,
+          )
+          truncation["truncated"] = bool(sliced["truncated"])
+          truncation["slices"] = sliced["slices"]
+          return _normalize_cli_entries(sliced["entries"])
+        fb_filter = _run_filter(args, selector, win_start, win_end)
+        rows = execute_logging_query(
+            args.project_id,
+            fb_filter,
+            limit=fb_limit,
+            bucket=args.bucket,
+            location=args.location,
+            view=args.view,
+        )
+        if len(rows) >= fb_limit:
+          truncation["truncated"] = True
+        return rows
+      except log_query.LoggingQueryError as retry_exc:
+        if retry_exc.exit_code != log_query.EXIT_QUERY_FAILED:
+          raise
+        last_exc = retry_exc
+
+    # If a large filter_extra OR list still triggers exit 75 / invalid_argument,
+    # query smaller OR-term batches and merge deduplicated entries.
+    extra_clause = args.filter_extra or _ROLE_DEFAULT_TERMS.get(
+        (args.container_role or "").strip().lower(), ""
+    )
+    or_terms = _split_top_level_or_terms(extra_clause)
+    if len(or_terms) > 8:
+      batch_slice = 30 if span > datetime.timedelta(minutes=30) else 0
+      batch_limit = min(args.limit, 500)
+      combined_entries: list[dict[str, Any]] = []
+      seen_keys: set[tuple[str, str, str]] = set()
+      for idx in range(0, len(or_terms), 8):
+        batch_expr = "(" + " OR ".join(or_terms[idx : idx + 8]) + ")"
+        orig_extra = args.filter_extra
+        args.filter_extra = batch_expr
+        try:
+          if batch_slice > 0:
+            sliced = log_query.read_sliced(
+                args.project_id,
+                _run_filter(args, selector),
+                win_start,
+                win_end,
+                batch_slice,
+                batch_limit,
+                max_workers=workers,
+                order="asc",
+                extra_args=extra_args,
+            )
+            batch_rows = _normalize_cli_entries(sliced["entries"])
+            if sliced["truncated"]:
+              truncation["truncated"] = True
+          else:
+            batch_rows = execute_logging_query(
+                args.project_id,
+                _run_filter(args, selector, win_start, win_end),
+                limit=batch_limit,
+                bucket=args.bucket,
+                location=args.location,
+                view=args.view,
+            )
+            if len(batch_rows) >= batch_limit:
+              truncation["truncated"] = True
+        finally:
+          args.filter_extra = orig_extra
+        for row in batch_rows:
+          pod = row.get("resource", {}).get("labels", {}).get("pod_name", "")
+          msg = row.get("payload", "") or row.get("textPayload", "")
+          key = (row.get("timestamp", ""), pod, str(msg))
+          if key not in seen_keys:
+            seen_keys.add(key)
+            combined_entries.append(row)
+      combined_entries.sort(key=lambda r: r.get("timestamp", ""))
+      return combined_entries
+    raise last_exc from exc
 
 
 def _fetch_logs_with_filter(
@@ -1000,7 +1717,10 @@ def _run(args):
   Args:
     args: The parsed command-line arguments.
   """
-  log_query.preflight(args.project_id)
+  log_query.preflight(
+      args.project_id,
+      extra_args=_bucket_args(args.bucket, args.location, args.view) or None,
+  )
 
   if args.pod_analyzer_mode:
     report = analyze_workload(
@@ -1009,6 +1729,9 @@ def _run(args):
         start_time=args.start,
         end_time=args.end,
         limit=args.limit,
+        cluster=args.cluster,
+        namespace=args.namespace,
+        verify_when_empty=True,
     )
     os.makedirs(
         os.path.dirname(os.path.abspath(args.output_file)), exist_ok=True
@@ -1064,38 +1787,35 @@ def _run(args):
   # sweep over an older run returns zero hits and still reports success -- the
   # failure mode is silent, and it defeats the whole-window crash sweep that
   # Milestone 1 mandates.
-  if args.start:
+  if window and (
+      args.start
+      or args.end
+      or getattr(args, "lookback_days", 0)
+      or getattr(args, "freshness", "")
+  ):
     win_start, win_end = window
-    slice_minutes = auto_slice_minutes(win_start, win_end, args.slice_minutes)
-    if slice_minutes:
-      # Long windows: concurrent slices, each with its own --limit, so one
-      # chatty interval cannot consume the whole budget and silently hide the
-      # rest of the run. Truncation is tracked per slice.
-      sliced = log_query.read_sliced(
-          args.project_id,
-          _run_filter(args, selector),
-          win_start,
-          win_end,
-          slice_minutes,
-          args.limit,
-          max_workers=8,
-          order="asc",
-          extra_args=_bucket_args(args.bucket, args.location, args.view),
-      )
-      truncation["truncated"] = sliced["truncated"]
-      truncation["slices"] = sliced["slices"]
-      raw_output = _normalize_cli_entries(sliced["entries"])
-    else:
-      raw_output = _fetch_logs_with_filter(
-          args,
-          selector,
-          truncation,
-          start_time_str=win_start,
-          end_time_str=win_end,
-      )
+    raw_output = _fetch_window_with_fallback(
+        args, selector, truncation, win_start, win_end
+    )
     target_entries = parse_logs(raw_output)
   elif not args.last_occurrence:
-    raw_output = _fetch_logs_with_filter(args, selector, truncation)
+    try:
+      raw_output = _fetch_logs_with_filter(args, selector, truncation)
+    except log_query.LoggingQueryError as exc:
+      if exc.exit_code == log_query.EXIT_QUERY_FAILED and args.limit >= 1000:
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        fb_end = log_query.fmt_ts(now_utc)
+        lookback_delta = (
+            datetime.timedelta(days=args.lookback_days)
+            if getattr(args, "lookback_days", 0) > 0
+            else _parse_freshness_to_timedelta(getattr(args, "freshness", ""))
+        ) or datetime.timedelta(hours=24)
+        fb_start = log_query.fmt_ts(now_utc - lookback_delta)
+        raw_output = _fetch_window_with_fallback(
+            args, selector, truncation, fb_start, fb_end
+        )
+      else:
+        raise
     target_entries = parse_logs(raw_output)
   else:
     last_occurrence_str = args.last_occurrence
@@ -1154,6 +1874,9 @@ def _run(args):
       target_entries = parse_logs(raw_output)
 
   total_found = len(target_entries)
+  first_per_pod = args.first_per_pod or 0
+  if first_per_pod > 0:
+    target_entries = apply_first_per_pod(target_entries, first_per_pod)
 
   # Dynamic Hostname Extension
   for entry in target_entries:
@@ -1164,19 +1887,35 @@ def _run(args):
   # Group by attempt, pod_name, and container
   grouped = {}
   error_pattern = re.compile(
-      r"error|fatal|segfault|ret_check|exception|unavailable|refused",
+      r"error|fatal|segfault|ret_check|exception|unavailable|refused|"
+      r"check\s+failed:|civetexception|unable\s+to\s+init\s+placement|"
+      r"jaxruntimeerror|cannot\s+access\s+content|memory\s+cgroup\s+out\s+of\s+memory|"
+      r"killed\s+process|data_loss|failed_precondition|resource_exhausted|"
+      r"megascale\s+detects\s+a\s+hang|hang_detected|eaddrinuse|sigsegv|sigabrt|sigkill|"
+      r"\b403\b|forbidden|removing\s+existing\s+directory|"
+      r"profile\s+has\s+already\s+been\s+started|is\s+unplaced|"
+      r"sidecar\._get_next|placementdataloss|executing\s+zero-ram\s+scale-up|"
+      r"placeslice\(\)\s+failed|insufficient\s+unused\s+quota",
       re.IGNORECASE,
   )
+  exit_zero_pattern = re.compile(
+      r"EXIT_CODE\s*=\s*0|\bexit\s+code[:\s]+0\b|\[\s*OK\s*\]", re.IGNORECASE
+  )
+  saw_exit_zero = False
   error_logs_count = 0
 
   for entry in target_entries:
     message = entry["message"]
     if error_pattern.search(message):
       error_logs_count += 1
+    if exit_zero_pattern.search(message):
+      saw_exit_zero = True
 
     if args.severity_filter:
-      if args.severity_filter.upper() not in message.upper():
-        continue
+      sev_upper = args.severity_filter.strip().upper()
+      if sev_upper not in _CLOUD_LOGGING_SEVERITIES and sev_upper != "FATAL":
+        if sev_upper not in message.upper():
+          continue
 
     attempt = entry["attempt"]
     if args.restart_attempt >= 0 and str(args.restart_attempt) != str(attempt):
@@ -1258,6 +1997,12 @@ def _run(args):
     with open(args.mappings_file, "w", encoding="utf-8") as mf:
       json.dump(all_mappings, mf, indent=2)
 
+  role_exit_codes = extract_exit_codes_by_role(target_entries)
+  coord_exit_str = ",".join(role_exit_codes["coordinator_exit_codes"]) or "NONE"
+  culprit_exit_str = (
+      ",".join(role_exit_codes["culprit_host_exit_codes"]) or "NONE"
+  )
+
   print(
       f"Successfully pulled and formatted {combined_messages_count} logs to"
       f" {args.output_file}"
@@ -1268,9 +2013,22 @@ def _run(args):
       for slice_stat in truncation["slices"]
       if slice_stat["truncated"]
   ]
+  swallowed_errors_despite_exit_zero = saw_exit_zero and error_logs_count > 0
   print(f"  original_count: {total_found}")
   print(f"  deduplicated_count: {combined_messages_count}")
   print(f"  error_fatal_count: {error_logs_count}")
+  print(f"  coordinator_exit_codes: {coord_exit_str}")
+  print(f"  culprit_host_exit_codes: {culprit_exit_str}")
+  print(
+      "  swallowed_errors_despite_exit_zero:"
+      f" {swallowed_errors_despite_exit_zero}"
+  )
+  if swallowed_errors_despite_exit_zero:
+    print(
+        "  WARNING: EXIT_CODE=0 / [ OK ] observed alongside"
+        f" {error_logs_count} fatal/error log lines; container may have"
+        " swallowed an earlier exception."
+    )
   print(f"  selector_mode: {selector_mode}")
   print(f"  slices: {len(truncation['slices']) or 1}")
   print(f"  truncated: {truncation['truncated']}")

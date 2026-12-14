@@ -7,6 +7,7 @@ created: 2026-06-13
 updated: 2026-10-03
 ---
 
+
 ## Distributed Training & ML Framework Gotchas
 
 1.  **Barrier timeouts are symptoms.** `Barrier sync with id ... timed out`

@@ -25,7 +25,7 @@ stalls (`--megascale_graph_hang_threshold`; default timeout is **5 minutes**, or
 detection alone misses single-slice hangs, simultaneous data-input stalls across
 all workers, host-offload / MPMD stalls, or synchronous post-step checkpoint
 stalls; wrapping the training step in an application-level step watchdog
-(`with health_watchdog(step, timeout_sec=5 * 60):` or
+(`with jax.distributed.watchdog(step, timeout_sec=5 * 60):` or
 [[step-timebomb-watchdog]]) provides top-level coverage across all six primary
 hang classes (`DATA_INPUT_STALL`, `BAD_TPU_CHIP`, broken ICI links,
 `NETWORKING_ISSUE`, `DIFFERENT_MODULE` / `FINGERPRINT_MISMATCH`, and blocking
@@ -37,7 +37,7 @@ user business logic).
     hung or just slow (e.g., loss values not updating in container logs). For
     proactive detection across single-slice and non-DCN stalls, wrap the
     training step in an application-level step watchdog
-    (`health_watchdog` or [[step-timebomb-watchdog]]). When a watchdog
+    (`jax.distributed.watchdog` or [[step-timebomb-watchdog]]). When a watchdog
     triggers, inspect pull-style state across the four core subsystems:
 
     -   **Data Input**: Check PjRt / JAX input arrays and host-to-device (H2D)
@@ -58,14 +58,16 @@ user business logic).
         sent/received buffer history (`[[debugging-megascale-hangs]]`).
 
 2.  **Check Automated Analysis & Dual Coordinator/Worker Monitoring**: Verify if
-    automated tools (like RapidEye) have classified the hang reason
+    automated tools (like Rapideye) have classified the hang reason
     (`UNRECOVERABLE_ERROR`, `DIFFERENT_MODULE`, `FINGERPRINT_MISMATCH`,
     `DATA_INPUT_STALL`, `BAD_TPU_CHIP`, or `NETWORKING_ISSUE`). Hang monitoring
     relies on both **coordinator reporting** (aggregated root-cause
     classification) and **per-worker reporting** (tracking how frequently a
     specific host or worker ID triggers or reports a hang for fleet-level
-    correlation). Hang analyzers aggregate errors across all workers even when
-    the on-node `libtpu` is older.
+    correlation). Note that `rapideye_worker` runs the HEAD XLA C++
+    `MegascaleErrorAggregator` and `GraphConsolidater` server-side on streamed
+    `MegaScaleRuntimeError` protos even when the customer's on-node `libtpu` is
+    older.
 
 3.  **Locate Suspect Machines (Workload / GCE / Hardware Layers)**:
 
@@ -79,9 +81,10 @@ user business logic).
     -   **Step 4a. Check Coordinator Logs**: Always start by checking logs of
         GKE Worker 0 (typically worker `job0-0` or head pod `pathways-head-0-0`)
         or JAX Process 0. Look for primary crash errors or
-        `Megascale detects a hang` / `HANG_DETECTED` messages. Compare
-        coordinator digests with worker log traces if the on-node `libtpu`
-        predates recent hang aggregation heuristics.
+        `Megascale detects a hang` / `HANG_DETECTED` messages. Compare with
+        server-side Rapideye diagnostics if the customer's on-node `libtpu`
+        predates recent `MegascaleErrorAggregator` / `GraphConsolidater`
+        heuristics.
     -   **Step 4b. Parse Coordinator Hang Digest**:
         -   If the digest identifies a clear cause (e.g.,
             `Potential cause: BAD_TPU_CHIP` with `pc != 0`, `DATA_INPUT_STALL`

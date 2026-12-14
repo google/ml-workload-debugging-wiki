@@ -10,6 +10,12 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Set
 
+if __package__:
+  log_query = importlib.import_module(".log_query", __package__)
+else:
+  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+  log_query = importlib.import_module("log_query")
+
 
 class WorkloadTriageData:
   """Holds categorized logs for a single workload."""
@@ -113,16 +119,13 @@ def run_gcloud_api(
       if len(results) >= limit:
         break
     return results
-  except (
-      OSError,
-      ValueError,
-      RuntimeError,
-      KeyError,
-      TypeError,
-      AttributeError,
-      ImportError,
-  ):
+  except ImportError:
     pass
+  except Exception as exc:  # pylint: disable=broad-exception-caught
+    msg = str(exc)
+    kind = log_query.classify_error(msg)
+    if kind in ("access", "invalid_argument"):
+      raise log_query.LoggingQueryError(kind, msg) from exc
 
   # 2. Fallback to local CSV
   csv_name = f"slice_events_{workload_prefix}.csv"
@@ -285,6 +288,14 @@ def write_logs_to_file(
     sys.exit(1)
 
 
+_SWALLOWED_FATAL_RE = re.compile(
+    r"DATA_LOSS|Cannot access content|403\b|PERMISSION_DENIED|"
+    r"JaxRuntimeError|Memory cgroup out of memory|Killed process|"
+    r"CivetException|Check failed:",
+    re.IGNORECASE,
+)
+
+
 def print_triage_summary(workloads: Dict[str, WorkloadTriageData]) -> None:
   """Prints console-side formatted triage summary findings."""
   exit_code_re = re.compile(r"EXIT_CODE=(\d+)")
@@ -296,6 +307,14 @@ def print_triage_summary(workloads: Dict[str, WorkloadTriageData]) -> None:
 
     exit_counts: Dict[str, int] = {}
     earliest_exit: Optional[Dict[str, str]] = None
+    swallowed_fatal_seen = bool(
+        wl_data.oom_logs or wl_data.mxla_logs or wl_data.evict_logs
+    )
+    if not swallowed_fatal_seen:
+      for log in wl_data.all_wl_logs:
+        if _SWALLOWED_FATAL_RE.search(log.get("textPayload", "")):
+          swallowed_fatal_seen = True
+          break
 
     for log in wl_data.exit_logs:
       payload = log.get("textPayload", "")
@@ -309,6 +328,11 @@ def print_triage_summary(workloads: Dict[str, WorkloadTriageData]) -> None:
           earliest_exit = {"pod": pod, "code": code, "timestamp": ts}
 
     print(f"Exit code distribution: {exit_counts}")
+    if "0" in exit_counts and swallowed_fatal_seen:
+      print(
+          "WARNING: EXIT_CODE=0 observed despite fatal errors/OOM/MXLA/"
+          "eviction signals in workload logs (possible swallowed failure)."
+      )
     if earliest_exit:
       print(
           f"Earliest Exit Code: {earliest_exit['code']} on pod"
@@ -354,9 +378,7 @@ def print_triage_summary(workloads: Dict[str, WorkloadTriageData]) -> None:
     if wl_data.mxla_logs:
       first_mxla = wl_data.mxla_logs[0]
       msg = first_mxla.get("textPayload", "")
-      pod = (
-          first_mxla.get("resource", {}).get("labels", {}).get("pod_name", "")
-      )
+      pod = first_mxla.get("resource", {}).get("labels", {}).get("pod_name", "")
       ts = first_mxla.get("timestamp", "")
       print(
           f"MXLA Hang Error Digest detected: {msg[:200].strip()}... on pod"
@@ -393,9 +415,22 @@ def main() -> None:
   )
   parser.add_argument(
       "--project",
+      "--project_id",
+      dest="project",
       required=False,
       default="[GCP_PROJECT_ID]",
       help="GCP Project ID",
+  )
+  parser.add_argument(
+      "--start", default="", help="Optional UTC start timestamp"
+  )
+  parser.add_argument("--end", default="", help="Optional UTC end timestamp")
+  parser.add_argument("--limit", type=int, default=10000, help="Max entries")
+  parser.add_argument(
+      "--max_concurrent_workers",
+      type=int,
+      default=4,
+      help="Max concurrent workers for log retrieval",
   )
   parser.add_argument(
       "--output_file",
@@ -415,10 +450,22 @@ def main() -> None:
       f"Retrieving all telemetry logs for workload prefix '{wl_prefix}' via"
       " google-cloud-logging API..."
   )
-  filter_all = f'resource.labels.pod_name:"{wl_prefix}-"'
-  all_logs = run_gcloud_api(
-      filter_all, args.project, limit=10000, workload_prefix=wl_prefix
-  )
+  clauses = [f'resource.labels.pod_name:"{wl_prefix}-"']
+  if args.start:
+    clauses.append(f'timestamp>="{args.start}"')
+  if args.end:
+    clauses.append(f'timestamp<="{args.end}"')
+  filter_all = " AND ".join(clauses)
+  try:
+    all_logs = run_gcloud_api(
+        filter_all,
+        args.project,
+        limit=args.limit,
+        workload_prefix=wl_prefix,
+    )
+  except log_query.LoggingQueryError as exc:
+    log_query.fail(exc, context="triage-workloads-api")
+    return
   all_logs.sort(key=lambda x: x.get("timestamp", ""))
 
   workloads = classify_logs(all_logs, wl_prefix)
@@ -433,6 +480,12 @@ def main() -> None:
     )
 
   print_triage_summary(workloads)
+
+  print("\n--- SUMMARY REPORT (summary_fields) ---")
+  print("  execution_status: SUCCESS")
+  if args.output_file:
+    print(f"  output_file: {args.output_file}")
+  print("---------------------------------------")
 
 
 if __name__ == "__main__":

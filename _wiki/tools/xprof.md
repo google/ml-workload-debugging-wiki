@@ -5,7 +5,7 @@ type: tool
 internal_only: false
 tags: [tpu, gpu, observability, training]
 created: 2026-09-28
-updated: 2026-09-28
+updated: 2026-10-22
 ---
 
 
@@ -33,12 +33,12 @@ XProf provides two primary diagnostic tools for ML workload triage:
 ### 1. Capturing a Profile
 
 In JAX workloads, capture traces programmatically using the `jax.profiler.trace`
-context manager:
+context manager or decorator:
 
 ```python
 import jax
 
-# Exception-safe profiling context manager
+# Exception-safe profiling context manager (can also be used as @jax.profiler.trace("/tmp/xprof"))
 with jax.profiler.trace("/tmp/xprof"):
   step_result = train_step(state, batch)
 ```
@@ -79,13 +79,22 @@ degradation:
 
 When an application fails with `RESOURCE_EXHAUSTED` (Error Code `E1000`):
 
--   Open **Memory Viewer** in XProf and select **HBM** under Memory Types.
--   Inspect the **HLO Ops at Peak Memory Allocation** chart to identify which
-    tensors dominate peak memory.
--   Hover over buffer cards to evaluate dimension padding overhead (such as
-    non-multiple-of-128 shapes).
+-   Open **Memory Viewer** in XProf (via the *Tools* dropdown) and select
+    **HBM** under *Memory Types* (selected by default).
+-   Focus on the **HLO Ops at Peak Memory Allocation** section, which displays
+    three buffer charts at the peak memory usage point:
+    -   **Program Inputs and Outputs**: Training batches, optimizer states, etc.
+    -   **TensorCore Temporaries**: Dynamic memory required for intermediate
+        TensorCore calculations (activations, gradients, fusion scratch spaces).
+    -   **SparseCore Temporaries**: Dynamic memory required for intermediate
+        SparseCore embedding tables and shuffles.
+-   Hover over the buffer charts to bring up the buffer details card showing the
+    HLO Op's size, shape, data type (`float32` vs `bfloat16`), allocation type,
+    and dimension padding overhead (such as non-multiple-of-128 minor dimensions
+    like `(129, 1024)` padded to `(256, 1024)`).
 -   Refer to [[hbm-oom-triage]] for mitigation strategies including
-    micro-batching, sharding, and rematerialization.
+    micro-batching, buffer donation (`donate_argnums`), sharding, and
+    rematerialization (`jax.checkpoint`).
 
 ## Connections
 

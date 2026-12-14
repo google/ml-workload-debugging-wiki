@@ -86,11 +86,12 @@ To avoid unnecessary capacity loss and availability impact, apply the
 -   **Workflows**:
     -   [[node-isolation-and-rr-api]]
 -   **Actions**:
+    -   [[get-tpu-cube-partition-state]]
     -   [[isolate-node-via-rr-label]]
 -   **Playbooks**:
 
     -   [[layered-debugging-framework]]
-    
+
 -   **Concepts**:
 
     -   [[repair-in-place]]

@@ -5,7 +5,7 @@ type: concept
 internal_only: false
 tags: [tpu, training, metrics, monitoring, observability, gke, mxla, hangs]
 created: 2026-06-11
-updated: 2026-10-07
+updated: 2026-10-29
 ---
 
 
@@ -45,7 +45,7 @@ manual code instrumentation.
     `<job-name>-<timestamp>` per GKE job and continuously monitors aggregated
     TPU duty cycle.
 
-### Explicit Scope & Division of Labor in Debug Wiki
+## Division of Diagnostic Labor
 
 In Debug Wiki, [[query-mldiagnostics-monitored-events]] is scoped **specifically
 to cover silent metric-only `PERFORMANCE_DEGRADATION` bottlenecks and
@@ -66,19 +66,55 @@ AutoCaptured XProf traces** that do not emit error signatures in Cloud Logging:
     (`autoCaptured: true`, `kind`, `state`, `profilerTargets`, and GCS artifact
     paths)
 
-#### 15-Minute `duty cycle threshold` Warmup Gate & When Not to Use ML Diagnostics
+#### 15-Minute Warmup Gate & When Not to Use ML Diagnostics
 
 -   **Warmup Gate (`15 minutes`)**: `PERFORMANCE_DEGRADATION` detection requires
-    a **15-minute `duty cycle threshold` warmup gate** starting from
-    `last notification time` on each `RUNNING` transition or restart,
-    comparing backward-looking `[t-5m, t]` short windows against `[t-15m, t]`
-    baseline windows (`>= 15%` aggregated TPU duty cycle drop).
+    a **15-minute warmup gate** starting from the last notification time on each
+    `RUNNING` transition or restart, comparing backward-looking `[t-5m, t]`
+    short windows against `[t-15m, t]` baseline windows (`>= 15%` aggregated TPU
+    duty cycle drop).
 -   **When to Use Core Debug Wiki Workflows Instead**: For crashes, hangs,
     restarts, preemptions, or `<15m` startup/checkpoint-restore stalls, do
     **not** rely on ML Diagnostics; use Debug Wiki's core Cloud Logging and
     host/node triage workflows ([[debugging-megascale-hangs]],
-    [[workload-disruption-orchestration]], [[mxla-hardware-triage]])
-    instead.
+    [[workload-disruption-orchestration]], [[mxla-hardware-triage]]) instead.
+
+### 1. Apples-to-Apples 3P Comparison Matrix (`/troubleshoot` vs. `ML Diagnostics`)
+
+Both `/troubleshoot` and `ML Diagnostics` (`gcloud alpha mldiagnostics`) operate
+strictly within the customer's 3P GCP project boundary using public APIs:
+
+| Dimension | 3P Debug Wiki (`/troubleshoot`) via Public GCP APIs | 3P ML Diagnostics (`gcloud alpha mldiagnostics`) | 3P Complementary Verdict |
+| :------------------------ | :--------------------------------------- | :----------------------------- | :-------------------------------- |
+| **1. Workload Lifespan, `<15m` Startup Crashes & Multi-Attempt Discovery** | [[lookup-workload-timestamps]] + [[resolve-workload-nodes]] + [[locate-disruption-windows]]: 0-minute warmup; queries 3P Cloud Monitoring (`kubernetes.io/container/uptime`) and 3P Cloud Logging (`k8s_container`, `k8s_pod`, `RestartJobSetFailurePolicyAction`, `SliceDeleted`) to discover all $K$ attempts `[0..M]` and recovered `tpu-provisioner` slice recreations. | `PERFORMANCE_DEGRADATION` enforces a 15-minute warmup gate that resets to zero on every `TERMINATED -> RUNNING` transition; `TERMINATION` RCA is suppressed whenever an open `HANG`, `SLICE_DEGRADATION`, or `NODEPOOL_INTERRUPTION` event exists. | Use `/troubleshoot` for `<15m` crash-loops, startup/restore stalls, and full multi-attempt timelines. |
+| **2. Physical Host Identification & 2-Strike Repeat-Offender Tracking** | [[detect-flapping-machines]] + [[extract-culprit-hosts]]: tracks 2-strike repeat offenders keyed by 3P `cloud.google.com/gce-topology-host` + GCE `system_event` (`hostError`, `restartInPlaceAttempting`) across VM/MIG recreations; separates `>=5`-host mass teardowns from single-host defects. | Reports per-event GCE `instance_id` map on 4 hardware causes; `NodepoolInterruptionAnalyzer` aggregates interruption counts by `(nodepool_name, interruption_reason)`. | Use `/troubleshoot` to track repeat hardware faults on the same physical host across VM recreations without false strikes on mass teardowns. |
+| **3. MegaScale / XLA Hangs, Multi-Worker `sflag` Timeouts & ICI Delay Waves** | [[diagnose-sflag-hang]], [[analyze-ici-wave]], [[analyze-libtpu-timing]], [[extract-culprit-hosts]]: `<20%` minority outlier grouping for `>=3`-worker `Wait timeout on sflag` and `SparseCoreSequencer` `tag:pc`, 2D `<slice>-<worker>` `SILENT_WORKER_STALL` detection, `ici-sdc-test` $S_0$ `SEND` $N_{\min}$ delay-wave localization, sub-second `libtpu` MAD Z-score skew, and JAX barrier victim inversion. | `Megascale XLA Hang Analyzer` runs an 11-cause digest cascade with strict cardinality caps (`< 3` workers for `BAD_TPU_CHIP`/`BAD_SC_CHIP`, `== 1` slice for `ICI_ERROR`, `<= 2` intersection workers for `NETWORKING_ISSUE`), falling back to `UNKNOWN_CAUSE` (dropping host attribution) on larger cascades. | Complementary: `Megascale XLA Hang Analyzer` classifies single-worker/single-slice digests; `/troubleshoot` resolves `>=3`-worker `UNKNOWN_CAUSE` cascades, silent coordinator stalls, and ICI delay waves. |
+| **4. Disruptions, Sub-Block `degradedInfraCount` vs. `degradedHostCount` & False-Positive R&R Guards** | [[list-reservation-sub-blocks-health]], [[extract-culprit-hosts]], [[workload-run-forensics]]: distinguishes sub-block machine faults (`degradedHostCount > 0`) from ICI/OCS fabric faults (`degradedInfraCount > 0`, where individual VMs must NOT be R&R'd); filters teardown cascades (`>=3` vs. `1-2` peer-loss reporters); holds back POSIX `si_code=0` user kills and index-0 slice-leader confounds; recovers deleted JobSet specs from `jobs.create` audit logs and decodes Kueue TAS fit-only exclusions. | `SliceHealthAnalyzer` checks partition `!= HEALTHY` or node `Ready != True` without exit-code, POSIX `si_code=0`, index-0 role-confound, or `degradedInfraCount` vs. `degradedHostCount` disambiguation. | Use `/troubleshoot` before applying `cloud.google.com/fault-behavior` R&R labels to prevent replacing healthy VMs on software kills or sub-block fabric events. |
+| **5. Compile-Time / Runtime HBM OOM (`E1000`), Host RAM OOM (`ExitCode=137`) & SDC / SparseCore Mismatches** | [[analyze-hbm-oom]], [[analyze-sparsecore-offload]], [[triage-sdc-and-numerics]]: disambiguates device `E1000` HBM OOM from host cgroup `ExitCode=137` `OOMKilled`, parses XLA `Allocation Summary` across TC vs. SC HBM imbalance / single oversized buffer / aggregate capacity, separates single-chip hardware SDC from multi-host compiler fusion bugs, and triages SparseCore offload mismatches. | Queries 1-minute `>95%` memory/CPU and `>90%` HBM bandwidth utilization metrics after the 15-minute warmup gate; does not parse `E1000` allocation dumps, `XLA_SDC_CHECKER` locality, or SparseCore mismatch logs. | Complementary: `mldiagnostics` catches steady-state sub-OOM (`>95%`) pressure; `/troubleshoot` diagnoses `E1000` / `ExitCode=137` crashes and SDC/SparseCore divergence. |
+| **6. Silent Metric-Only `PERFORMANCE_DEGRADATION` (`>=15m`) & AutoCaptured XProf** | Directly invokes [[query-mldiagnostics-monitored-events]] wired into [[slow-step-time]] and [[monitoring-progress]]. | Native strength: 11 parallel infrastructure and port-`9431` sub-analyzers, 1-call `not_detected_analyzers` negative hardware rule-out, and AutoCaptured `.xplane.pb` XProf trace discovery (`profiler_sessions`). | `mldiagnostics` is the primary engine here and is directly integrated into `/troubleshoot`. |
+
+### 2. 3P-to-1P Observability Boundary Gaps (What Requires `/handoff`)
+
+While `/troubleshoot` resolves Layer 1-4 failures directly inside the customer's
+3P GCP project, three Layer 5-6 hardware/fabric diagnostic questions cross the
+3P GCE/GKE abstraction boundary and require escalation via
+[[workload-diagnostic-handoff]](`/handoff`):
+
+1.  **Sub-Block Fabric Port & Optical Transceiver Localization (Gap 1)**: When
+    3P [[list-reservation-sub-blocks-health]] reports `degradedInfraCount > 0`
+    with `degradedHostCount == 0`, 3P telemetry proves the fault lies in the
+    sub-block ICI/OCS fabric (preventing false node R&R), but cannot see which
+    specific Optical Circuit Switch (`ocs*`) link is drained or experiencing
+    optical attenuation (`< -14.0 dBm`).
+2.  **Stuck Host Repair Root Causes (`> 2h` in `REPAIRING`) (Gap 2)**: 3P GCE
+    `system_event` and reservation sub-block health show a host stuck in repair,
+    but do not expose whether the repair is blocked on a physical part shortage,
+    a hung firmware update, or a recurring hardware-ops loop.
+3.  **Physical Host Kernel Netdumps & Board Error Registers (Gap 3)**: 3P logs
+    surface guest-visible PCIe/bar0/driver symptoms, whereas host-side kernel
+    netdumps (`TCSR_ERR_STATUS`, host PCIe AER root-port registers) and active
+    cluster machine drains require 1P correlation via
+    [[workload-diagnostic-handoff]].
 
 ### Tracked Workload States
 
@@ -89,8 +125,8 @@ AutoCaptured XProf traces** that do not emit error signatures in Cloud Logging:
 3.  **`hang`**: Prolonged period of minimal to no TPU activity without
     completion.
 4.  **`performance degradation`**: Triggered by a significant metric drop (**15%
-    drop in aggregated TPU duty cycle** by default after the 15-minute
-    `duty cycle threshold` warmup gate from `last notification time`).
+    drop in aggregated TPU duty cycle** by default after the 15-minute duty
+    cycle warmup gate from the last notification time).
 5.  **`Orchestrator interruption`**:
     -   **Slice interruptions** on **TPU7x (Ironwood)**: Identifies the affected
         slice and physical sub-block.

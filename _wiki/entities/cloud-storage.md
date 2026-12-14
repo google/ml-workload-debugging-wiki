@@ -4,10 +4,11 @@ description: The object store backing training data input and checkpoints, and a
   source of stalls that present as job hangs.
 type: entity
 internal_only: false
-tags: [storage, training, timeout]
+tags: [pathways, storage, training, timeout]
 created: 2026-09-15
-updated: 2026-10-03
+updated: 2026-11-11
 ---
+
 
 ## Overview
 
@@ -37,12 +38,23 @@ step-time regression, not as a storage error on the worker that caused it.
     took over 10 minutes and stalled the step. Because the checkpoint barrier
     was a TPU collective, not a JAX distributed barrier, the stall became an
     MXLA timeout. See [[verify-training-barrier-api-usage]].
+-   **Silent 1–2+ hour hang on Orbax `force` overwrite over flat-namespace
+    GCS**: When resuming over a partial prior checkpoint directory, Orbax logs
+    `Specified 'force': removing existing directory.` and performs a synchronous
+    sequential `rmtree` over a non-HNS bucket, stalling training silently for
+    hours. Mitigate with `gcloud storage rm -r` on incomplete directories before
+    restart, enable **Hierarchical Namespace (HNS)**, or upgrade Orbax past the
+    rename-instead-of-delete / HNS auto-detect fixes.
+
 -   **Corrupt or partial checkpoints**: an interrupted write leaves a directory
     that blocks restore; the traceback appears only on JAX Process
+
     0.  See [[incomplete-checkpoint-restore]].
+
 -   **Credential failures**: a crashlooping `gke-metadata-server` denies
     `storage.objects.list` and blocks restarts with permission errors (see
     [[gke-metadata-server-crashloop]]).
+
 -   **Global host dispatch gap**: when *all* workers show an elevated host
     dispatch gap, not just one, suspect shared storage throughput first
     ([[libtpu-enqueue-timing-analysis]]).

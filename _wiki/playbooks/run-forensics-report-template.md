@@ -38,7 +38,7 @@ Build one row per run (including recreated runs that reused a JobSet name) from
 | Run | Created (PDT / UTC) | Pools excluded (audit) | Placed on (events) | Free cubes for this run = formula | Outcome | Why |
 | :----------- | :------ | :------- | :------- | :-------- | :-------- | :----------- |
 | `<prefix>-1` | `PDT (UTC)` | `none` | `np-a (16), np-b (16), ...` | `132 usable - 0 self-excl - 2 held = 130 >= 128` | Crashed (~3m) | Placed on DCN-suspect pools `np-a`, `np-b` |
-| `<prefix>-5` | `PDT (UTC)` | `np-a, np-b, np-c, np-d (4)` | `—` | `132 usable - 4 self-excl - 2 held = 126 < 128` | Never scheduled | `fit only 126 out of 128`\ excluded 2 healthy pools (`np-c`, `np-d`) in addition to `np-a`, `np-b` while `rl-train-0` held 2 cubes |
+| `<prefix>-5` | `PDT (UTC)` | `np-a, np-b, np-c, np-d (4)` | `—` | `132 usable - 4 self-excl - 2 held = 126 < 128` | Never scheduled | `fit only 126 out of 128`: excluded 2 healthy pools (`np-c`, `np-d`) in addition to `np-a`, `np-b` while `rl-train-0` held 2 cubes |
 
 Rules for the table:
 
@@ -114,7 +114,7 @@ requirement for each:
     -   [[megascale-hang]]
 -   **Concepts**:
     -   [[known-bad-cubes]]
-        -   [[tpu-logging-flags]]
+    -   [[tpu-logging-flags]]
 -   **Playbooks**:
     -   [[rca-invariants]]
     -   [[multi-workload-triage]]

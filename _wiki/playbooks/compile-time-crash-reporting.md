@@ -94,8 +94,8 @@ Package the gathered artifacts:
 
 Before escalating, advanced users can further localize problematic instructions:
 
--   **HLO Instruction Isolation**: OpenXLA instruction isolation tools accept an
-    HLO graph and run individual instructions across comparative backends (such
+-   **HLO Instruction Isolation**: The `hlo_isolation_test_base` tool accepts an
+    HLO graph and runs individual instructions across comparative backends (such
     as TPU vs. `HloEvaluator`), dumping isolated instructions causing mismatches
     or exceptions.
 

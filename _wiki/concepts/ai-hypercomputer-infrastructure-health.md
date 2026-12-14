@@ -69,8 +69,8 @@ allocatable) and check if the API shows `degradedHostCount > 0`.
 ### 4. Sub-block Health Counters (TPU7x)
 
 On TPU7x GKE on AI Hypercomputer, one 4x4x4 cube is one reservation sub-block
-and one GKE TPU node pool of 16 VMs. Listing
-the sub-blocks is read-only and cheap (about 2.5 s). The
+and one GKE TPU node pool of 16 VMs (see Tpu7X Cube Health Model). Listing the
+sub-blocks is read-only and cheap (about 2.5 s). The
 [[list-reservation-sub-blocks-health]] action wraps the list, and
 [[describe-reservation-sub-blocks]] covers the per-sub-block describe. `<block>`
 is the full block name, e.g. `<reservation>-block-0001`:
@@ -104,11 +104,11 @@ gcloud beta compute reservations sub-blocks list <reservation> --block-name=<blo
 -   **4-hourly DEGRADED flaps**: a sub-block can flip HEALTHY to DEGRADED and
     back for about 1 min, roughly every 4 h. Take no action; debounce by
     requiring DEGRADED for more than 5 min (heuristic). The flaps were
-    attributed to TPU7x (Ironwood) RoT attestation timeouts ; that is a
+    attributed to TPU7x (Ironwood) RoT attestation timeouts (from); that is a
     Support analysis, not confirmed by Eng.
 
 -   **Cadence (heuristic)**: the source suggests every 60 s together with the
-    cached node list.
+    cached node list; the TPU health monitor reads sub-blocks every 10 min.
 
 ## Connections
 
@@ -118,5 +118,4 @@ gcloud beta compute reservations sub-blocks list <reservation> --block-name=<blo
     -   [[superslicing-subslicing]]
 -   **Actions**:
     -   [[describe-reservation-sub-blocks]]
-    -   [[get-tpu-cube-partition-state]]
     -   [[list-reservation-sub-blocks-health]]

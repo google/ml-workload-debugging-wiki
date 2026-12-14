@@ -5,7 +5,7 @@ type: playbook
 internal_only: false
 tags: [tpu, out_of_memory, training]
 created: 2026-09-28
-updated: 2026-09-28
+updated: 2026-10-22
 ---
 
 
@@ -15,30 +15,51 @@ updated: 2026-09-28
 
 High Bandwidth Memory (HBM) Out Of Memory (OOM) errors occur when a workload
 requires more accelerator device memory than physically available on the TPU
-chip. On Cloud TPUs, HBM capacity ranges from 16 GiB (v4, v5e) to 32 GiB (v6e)
-and 96 GiB (v5p).
+chip (ranging from 16 GiB on TPU v4/v5e to 32 GiB on TPU v6e, 96 GiB on TPU v5p,
+and 192 GiB on TPU7x).
 
-When an HBM OOM occurs, the system emits `RESOURCE_EXHAUSTED` with error code
-`E1000` (Compile Time HBM OOM) or runtime allocation errors. This playbook
-provides a systematic methodology using the **XProf Memory Viewer tool** to
-visualize memory allocations, identify peak usage contributors, and apply
-targeted mitigations.
+XLA performs compile-time checks to verify that the aggregate size of all static
+allocations fits within the device's fixed HBM capacity across six categories:
+
+-   **Program inputs and outputs**: Training batches, model weights, and
+    optimizer states.
+-   **TPU temporaries**: Dynamic memory required for intermediate calculations
+    (e.g., activations, gradients, and fusion scratch buffers).
+-   **Compiled binary**: Machine code for both TensorCore (TC) and SparseCore
+    (SC).
+-   **System overhead**: Reserved space for the XLA Runtime (e.g., infeed
+    buffers on older TPU generations).
+-   **Constants**: Constant values embedded in the HLO IR allocated on HBM.
+-   **Compiler internals**: Program-level and per-HLO allocations (e.g., routing
+    information for nodes in the mesh).
+
+When an HBM OOM occurs, XLA emits `RESOURCE_EXHAUSTED` with error code `E1000`
+(Compile Time HBM OOM) or runtime allocation errors. This playbook provides a
+systematic methodology using **XProf's Memory Viewer** to visualize memory
+allocations, identify peak usage contributors, and apply targeted mitigations.
 
 ### Capturing an XProf Profile
 
-To generate an XProf profile for an OOMing program:
+To generate an XProf profile for an OOMing JAX program, wrap the compiled
+function in `jax.profiler.trace` (prefer `jax.profiler.trace` over
+`jax.profiler.start_trace`/`jax.profiler.stop_trace` because the context manager
+handles profiling in an exception-safe manner even when an OOM occurs):
 
 ```python
 import jax
 from jax import random
 import jax.numpy as jnp
 
-# Trace using the exception-safe context manager
+
 @jax.profiler.trace("/tmp/xprof")
 @jax.jit
-def train_step(state, batch):
-  # Computation that approaches or hits HBM capacity
-  ...
+def oom():
+  a = random.normal(random.PRNGKey(1), (327680, 327680), dtype=jnp.bfloat16)
+  return a @ a
+
+
+if __name__ == "__main__":
+  oom()
 ```
 
 Start the XProf server locally:
@@ -48,8 +69,9 @@ pip install xprof
 xprof --logdir=/tmp/xprof/ --port=6006
 ```
 
-Open `http://localhost:6006`, select **Memory Viewer** from the Tools menu, and
-select **HBM** in the Memory Types dropdown.
+Open `http://localhost:6006`, select **Memory Viewer** from the *Tools*
+dropdown, and select **HBM** in the *Memory Types* dropdown (selected by
+default).
 
 ## Diagnostic Steps
 
@@ -60,34 +82,39 @@ scenarios:
 
 -   **Scenario 1: Explicit TC vs SC breakdown**: The log reports `TPU TensorCore
     Hbm usage: X, SparseCore Hbm usage Y, exceeding available bytes: Z`. The
-    combined static usage exceeds the HBM limit.
+    combined static TensorCore (TC) + SparseCore (SC) usage exceeds the HBM
+    limit.
 -   **Scenario 2: Single unexpectedly large allocation**: The log reports
     `Ran out of memory in memory space hbm` and lists one or more allocations
-    individually consuming $>50\%$ of physical HBM.
+    individually consuming $>50\%$ of the physical HBM limit.
 -   **Scenario 3: Aggregate allocations exceeded**: The log reports
-    `Ran out of memory in memory space hbm` but no single allocation is
-    anomalously large. The sum of normal program buffers exceeds capacity.
+    `Ran out of memory in memory space hbm` and no single allocation is
+    unexpectedly large. The program runs out of capacity due to the aggregate
+    sum of normal buffers.
 
 --------------------------------------------------------------------------------
 
 ### 2. Analyze Peak Memory Allocation in XProf
 
 In the XProf Memory Viewer, navigate to the **HLO Ops at Peak Memory
-Allocation** section. Examine the three buffer charts at the peak memory usage
-point:
+Allocation** section, which displays three buffer charts at the peak memory
+usage point:
 
 1.  **Program Inputs and Outputs**: Training batches, model weights, optimizer
-    states.
-2.  **TensorCore and SparseCore Temporaries**: Dynamic memory required for
-    intermediate activations, gradients, and fusion scratch spaces.
+    states, etc.
+2.  **TensorCore Temporaries**: Dynamic memory required for intermediate
+    calculations on TensorCores (activations, gradients, fusion scratch spaces).
+3.  **SparseCore Temporaries**: Dynamic memory required for SparseCore embedding
+    buffers and table shuffles.
 
-Hover over the buffer charts to inspect:
+Hover over the buffer charts to inspect the buffer details card:
 
--   **Shape and Data Type**: Check whether tensors are in `float32` rather than
-    `bfloat16`.
+-   **Size, Shape, and Data Type**: Check whether large tensors are allocated in
+    32-bit floats (`float32`) rather than `bfloat16`.
 -   **Allocation Type**: Identifies whether the buffer is an input, temporary,
-    or output.
--   **Padding Information**: Identifies memory inflated due to dimension
+    or output, and whether temporary buffers have high or long-lasting
+    lifetimes.
+-   **Padding Information**: Identifies memory wasted due to TPU dimension
     alignment.
 
 --------------------------------------------------------------------------------
@@ -96,124 +123,145 @@ Hover over the buffer charts to inspect:
 
 #### Scenario 1. Balance TensorCore and SparseCore Usage
 
-If the error breaks down usage between TC and SC:
+If the error explicitly breaks down usage (`TC Hbm usage: X, SC Hbm usage Y`),
+compare the two values to identify the bottleneck:
 
 -   **High SparseCore Usage**:
-    -   *Stack usage*: HBM stack scales with `feature_width`,
-        `max_unique_nz_per_row`, and `logical_replica_count`. Tune
-        `--xla_sc_num_serialized_tables_to_optimize_hbm` to serialize table
-        processing at the cost of parallelism.
-    -   *Padding overhead*: SparseCore aligns embedding tables to 32 bytes (8
-        floats). Tables with small feature widths (< 8 floats) suffer heavy
-        padding waste.
-    -   *Heap usage*: High values of `maximum_parallel_iterations` prefetch
-        excess input data into HBM heap. Lower this value to free memory.
-    -   *Verify sharding*: Ensure embedding tables are mod-sharded across all
-        chips.
+    -   *Optimize HBM stack usage*: HBM stack memory consumption scales with
+        `feature_width`, `max_unique_nz_per_row`, and `logical_replica_count`.
+        Tune `--xla_sc_num_serialized_tables_to_optimize_hbm` to serialize the
+        processing of embedding tables at the cost of reduced parallelism.
+    -   *Check padding overhead*: SparseCore aligns embedding tables to 32B (8
+        floats). Tables with small feature widths (< 8 floats) incur significant
+        padding overhead, wasting HBM.
+    -   *Reduce heap usage*: High values for `maximum_parallel_iterations`
+        increase the amount of input data prefetched into the HBM heap. Lowering
+        this value frees significant memory.
+    -   *Verify sharding*: Ensure embedding tables are properly mod-sharded
+        across all chips (see
+        [OpenXLA SparseCore documentation](https://openxla.org/xla/sparsecore)).
 -   **High TensorCore Usage**:
     -   Proceed to Scenario 2 and Scenario 3.
 -   **Balanced**:
-    -   If the sum of TC and SC usage exceeds capacity, lower usage across both
-        components.
+    -   If neither is individually excessive but the sum exceeds chip capacity,
+        lower usage across both components using recommendations from all three
+        scenarios.
 
-#### Scenario 2. Diagnose Unexpectedly Large Allocations
+#### Scenario 2. Out of Memory Due to Unexpectedly Large Allocations
 
-If individual allocations exceed $50\%$ of HBM, the root cause is almost always
-software configuration rather than hardware limits:
+If `Ran out of memory in memory space HBM` is accompanied by one or more
+allocations exceeding $50\%$ of the HBM limit, it is almost never a hardware
+capacity issue—it is typically a configuration error. Check the **XLA label**
+(if present) on the large allocations for hints on their JAX source code:
 
--   **Debug Artifacts**: Look for leftover `jax.debug.print()` calls. In
-    large-scale training, `jax.debug.print` forces XLA to materialize full
-    un-fused tensors in HBM for CPU transfer, spiking peak usage. Remove all
-    debugging print calls.
--   **Mesh Shape & Missing Sharding**: Check if tensors are replicated across
-    all chips. If sharding annotations are omitted or invalid, XLA defaults to
-    **replication**, attempting to fit the entire global tensor onto every
-    individual chip.
+-   **Remove Debugging Artifacts**: Using `jax.debug.print()` in large-scale
+    runs forces the compiler to materialize the full tensor in HBM to transfer
+    it to the CPU, breaking fusion and spiking peak memory usage. Remove any
+    leftover `jax.debug.print()` calls.
+-   **Fix Inefficient Mesh Shapes or Sharding**: Incorrect mesh shapes or
+    missing sharding annotations cause the compiler to default to
+    **replication**, forcing XLA to fit huge global tensors onto a single chip.
+    Check the shapes of large allocations and verify sharding is specified and
+    propagated by XLA.
 
-#### Scenario 3. Diagnose Aggregate Allocations
+#### Scenario 3. Out of Memory Due to Aggregate Allocations
 
-When peak usage is accumulated across hundreds of normal-sized buffers:
-
--   Identify if the peak occurs during the forward pass (batch size /
-    activations) or backward pass (gradient accumulation / activation
-    checkpointing).
--   Check tensor dimension alignment against TPU hardware tiles (multiples of
-    128 for minor-most dimension, 8 for second-minor).
+When no single allocation is anomalously large, visualize the memory profile in
+XProf Memory Viewer to identify top peak contributors, then apply the
+optimization steps below.
 
 ## Mitigations & Resolutions
 
-### 1. Configuration Adjustments
+### 1. Adjust Configuration (Scenario 3.A)
 
--   **Micro-Batching**: Split each batch into $n$ micro-batches. Process forward
-    and backward passes sequentially per micro-batch, then accumulate gradients
-    before updating weights. For original batch size $M$, intermediate
-    activation memory drops to $M/n$. *Trade-offs*: Increases step time due to
-    repeated passes; monitor convergence if batch statistics change.
--   **Buffer Donation (`donate_argnums`)**: When passing input arrays that are
-    overwritten by outputs of identical shape and dtype (e.g. optimizer states
-    or model parameters in an update step), designate them via
-    `jax.jit(fn, donate_argnums=(...))`. This reuses input buffers in place.
--   **Mixed Precision (`bfloat16`)**: Cast model weights, activations, and
-    optimizer states from `float32` to `bfloat16` where numerically safe. This
-    immediately halves buffer memory footprints.
+-   **Reduce Batch Size**: Memory for intermediate activations and gradients is
+    directly proportional to batch size. Reducing batch size lowers peak memory
+    but alters training dynamics and usually requires retuning learning rate,
+    momentum, or optimizer hyperparameters.
+-   **Micro-Batching (Safe Alternative)**: If reducing global batch size or
+    increasing chip count is not viable, split each batch of size $M$ into $n$
+    micro-batches, run the forward and backward pass for each micro-batch, and
+    accumulate gradients before updating weights. This reduces activation memory
+    to $M/n$. *Trade-offs*: Increases step time due to multiple forward/backward
+    passes; large differences between model and micro-batch sizes can affect
+    convergence.
+-   **Donate Input Buffers (`donate_argnums`)**: When an input buffer is no
+    longer needed after a computation and matches the shape and element type of
+    an output, pass `donate_argnums` to `jax.jit` to reuse the input buffer in
+    place. If applied incorrectly, JAX raises a clear error rather than
+    corrupting data.
+-   **Enable Mixed Precision (`bfloat16`)**: Use `bfloat16` or quantization
+    (`int8`, etc.) for the largest tensors if model architecture and numerical
+    quality requirements allow.
 
-### 2. Architecture and Sharding Optimizations
+### 2. Optimize Architecture and Sharding (Scenario 3.B)
 
--   **Advanced Sharding**: Transition from 1D data parallelism to
-    multi-dimensional tensor or pipeline parallelism. Specify explicit JAX
-    sharding constraints (`jax.lax.with_sharding_constraint`) on large
-    intermediates.
--   **Scale Topology**: Increase the total chip count to shard large weight and
-    activation matrices across a wider mesh.
--   **Host Offloading**: Offload large optimizer states or activations to host
-    CPU DRAM using JAX memory spaces. *Caution*: High host-to-device PCIe
-    transfer latency can severely degrade step time.
+-   **Use Newer TPU Generations**: Switch to newer TPU generations with higher
+    HBM per chip if available.
+-   **Run on a Larger Chip Topology**: Shard model weights across more chips
+    when the model topology exceeds current chip capacity.
+-   **Implement Advanced Sharding Techniques**: Explore multi-dimensional data,
+    tensor, or pipeline parallelism, and specify sharding hints
+    (`jax.lax.with_sharding_constraint`) for intermediate values and outputs.
+    Note that splitting tensors across chips increases network communication
+    overhead.
+-   **Use JAX Host Offloading**: Offload large activations or optimizer states
+    to host CPU DRAM (`activation offloading` / `optimizer state offloading`).
+    *Caution*: CPU RAM is typically only ~3x TPU HBM, and moving large tensors
+    between TPU HBM and CPU RAM across PCIe can severely degrade step time.
 
-### 3. Tensor Padding and Dimension Alignment
+### 3. Check Tensor Padding and Alignment (Scenario 3.C)
 
-XLA TPU layout engines pad array dimensions to multiples of 128 (minor-most
-dimension) and 8 (second-minor dimension):
+To achieve peak matrix unit performance on TPUs, XLA pads tensor
+dimensions—typically to multiples of **128** for the minor-most dimension and
+**8** for the second-minor dimension. This padding affects both input arrays and
+intermediate HLO temporaries:
 
--   **Audit Shapes**: In Memory Viewer, hover over large buffers to check
-    padding overhead. For example, shape `(129, 1024)` is padded to
-    `(256, 1024)`, wasting nearly 50% of allocated HBM.
--   **Align Dimensions**: Adjust batch sizes, hidden dimensions, and projection
-    matrices to multiples of 128.
+-   **Audit Shapes of Large Buffers**: Hover over buffers in the XProf Memory
+    Viewer to inspect the buffer details card and padding percentage.
+    -   *Example*: A shape of `(129, 1024)` is padded to `(256, 1024)`,
+        resulting in nearly 50% memory waste.
+    -   *Correction*: A shape of `(128, 1024)` requires no padding and incurs 0%
+        memory waste.
+-   **Align Dimensions**: Ensure large tensor dimensions (batch size, embedding
+    dimension, hidden size) are multiples of 128, keeping in mind that changing
+    model dimensions alters model behavior and dataset compatibility.
 
-### 4. XLA Rematerialization & Compiler Flags
+### 4. Tune Key Memory and Rematerialization XLA Flags (Scenarios 3.D & 3.E)
 
-If the model is slightly above HBM capacity, configure gradient checkpointing or
-tune XLA rematerialization flags to trade compute cycles for memory:
+If the model is close to fitting in memory:
 
--   **Manual Rematerialization**: Apply `jax.checkpoint` (`jax.remat`) around
-    transformer layers to recompute activations during the backward pass instead
-    of holding them in HBM.
--   **XLA Remat & Memory Compiler Flags**: Pass the following flags via the
-    `XLA_FLAGS` environment variable:
+-   **Manual Checkpointing (`jax.checkpoint` / `jax.remat`)**: Decorate model
+    layers with `jax.checkpoint` under `jax.grad` to control which intermediates
+    are saved on the forward pass versus recomputed on the backward pass,
+    trading compute FLOPs for HBM.
+-   **XLA Rematerialization & Memory Flags**: As a last resort, tune
+    [OpenXLA key memory flags](https://openxla.org/xla/flags_guidance#memory_flags)
+    or force the `XLA::Rematerialization` pass to prioritize memory savings via
+    `XLA_FLAGS`:
 
-| Flag                                                     | Description       | Trade-Off    |
-| :------------------------------------------------------- | :---------------- | :----------- |
-| `` | Disables packing two `bf16` values into an `s32` register, which can otherwise increase peak live buffer sizes | Saves ~1 GB of HBM on a 70B LLM at a ~1–2% step time cost |
-| `--xla_tpu_max_hbm_size_mib=<size>` | Sets the target HBM budget for the rematerialization pass | Forces compiler to fit within a constrained budget |
-| `--xla_tpu_rematerialization_algo=PEAK_PRIORITY` | Focuses rematerialization at peak allocation points | More aggressive memory reduction |
-| `--xla_tpu_rematerialization_max_block_size_limit=32` | Maximum instructions per rematerialized block | Increases compilation time |
-| `--xla_tpu_rematerialization_block_effort_factor=10.0` | Search effort factor for rematerialization blocks | Slower compilation, deeper memory savings |
-| `--xla_tpu_pre_fusion_remat=true` | Adds rematerialization pass prior to instruction fusion | Increases compile time; check numerical stability |
+| Flag | Description | Impact / Trade-Off |
+| :------------------------------------------------------- | :---------- | :-------- |
+| `--xla_tpu_impure_enable_packed_bf16_types_to_s32=false` | Disables packing two `bf16` values into an `s32` register, which can otherwise increase peak live buffer sizes. | Saves ~1 GB of HBM on a 70B LLM at a ~1–2% step time cost. |
+| `--xla_tpu_max_hbm_size_mib=<mib>` | Manually sets the limit on HBM size used by the `XLA::Rematerialization` pass. | Forces the compiler to work harder to fit the program into a limit smaller than actual physical HBM. |
+| `--xla_tpu_rematerialization_algo=PEAK_PRIORITY` | Focuses rematerialization efforts at points of peak memory usage. | More efficient for aggressive memory reduction than the default algorithm. |
+| `--xla_tpu_rematerialization_max_block_size_limit=32` | Controls the maximum number of instructions in a block that can be rematerialized at once. | Allows greater memory savings at the cost of **significantly increased compile time**. |
+| `--xla_tpu_rematerialization_block_effort_factor=10.0` | Defines the amount of effort (compile time) spent searching for blocks to rematerialize. | Higher values perform a more exhaustive search for memory savings at the cost of **increased compile times**. |
+| `--xla_tpu_pre_fusion_remat=true` | Enables an additional Rematerialization pass *before* the fusion pass. | Finds additional memory savings, but increases compile times and may **potentially impact numerical stability**. |
 
 --------------------------------------------------------------------------------
 
 ### Summary of Interventions
 
-| Intervention | Numerically Safe? | Potential Gains | Telltale Signs in XProf |
-| :------------------- | :-------------- | :-------------- | :---------------- |
-| **Tensor Sharding** | Yes | Massive (up to 256x) | Single replicated tensor in Memory Viewer much larger than other allocations |
-| **Reducing Batch Size** | **No** (alters training dynamics; requires LR retuning) | Massive (up to 1000x) | Temporaries failing to allocate during gradient (`JVP`) calculations; many batch-size-shaped tensors |
-| **Micro-Batching** | Yes | Massive (linear in $n$) | Peak memory dominated by batch-sized activation temporaries during backward pass |
-| **bfloat16 Precision** | Moderate risk | ~2x reduction | Memory Viewer shows large tensors allocated as `float32` |
-| **Rematerialization (`jax.checkpoint`)** | Yes | Large (~50% activations) | Long activation buffer lifetimes persisting across forward pass into backward pass |
-| **Buffer Donation (`donate_argnums`)** | Yes | Marginal (~1-5%) | Input parameters duplicated alongside identical-shaped output buffers |
-| **Dimension Alignment (128x)** | **No** (changes model width/shapes) | Variable (up to 50% per tensor) | Memory Viewer cards report high padding percentage on non-aligned shapes |
-| **Host Offloading** | Yes (numerically), No (performance) | Marginal (~3x CPU RAM) | Massive optimizer states held in HBM throughout forward and backward passes |
+| Intervention | Safe to Do? (Program Behavior) | Potential Gains | Telltale Signs in XProf / Logs |
+| :------------------- | :------------------ | :---------- | :------------------------- |
+| **Using advanced sharding techniques** | **Yes.** Preserves numerical correctness, though splitting tensors across chips adds network communication overhead. | **Massive gains** (up to 256x reduction) | Unexpectedly large individual allocations in Memory Viewer (e.g., a single tensor replicated across all TPUs that is 256x larger than others); active arrays showing as un-sharded in TensorBoard hooks. |
+| **Reducing batch size** | **No.** Alters training dynamics and usually requires retuning the learning rate (**Micro-batching** is a safe alternative that reduces memory to $M/n$ without changing behavior). | **Massive gains** (can save a factor of thousands) | "Temporaries" failing to allocate during gradient calculations; seeing `"JVP"` in the operation name and many batch-size-shaped tensors in the memory profile. |
+| **Enabling mixed precision (`bfloat16`)** | **Risky.** Alters numerical precision, which can change experiment results or cause convergence failure. | **Moderate gains** (~2x reduction, halving memory usage) | Memory Viewer confirms that the largest tensors are currently utilizing 32-bit floats (`float32`). |
+| **Manual checkpointing (`jax.checkpoint`)** | **Yes.** Does not alter behavior; trades computation time (FLOPs) to save memory by recomputing tensors instead of storing them. | **Large gains** (e.g., only half of activations need to exist in memory at the same time) | Multiple tensors of the exact same size filling up memory during a backward pass, often accompanied by `"JVP"` in the operation name. |
+| **Donating input buffers (`donate_argnums`)** | **Yes.** Maintains experiment integrity; if applied incorrectly, it throws a clear error message rather than corrupting data. | **Marginal gains** (~1% memory savings) | No specific telltale sign, but considered a "free win" always worth trying. |
+| **Changing model dimensions** | **No.** Directly alters model behavior; modifying input/output dimensions can break dataset compatibility. | **Variable gains** depending on hidden dimension or layer reductions | XProf Memory Viewer shows large memory wasted on "padding" because array dimensions are not powers of two or multiples of 128 (e.g., dimension `2050` instead of `2048`, or `(129, 1024)` padded to `(256, 1024)`). |
+| **Host offloading (CPU)** | **Yes (numerically)**, **No (performance)**. Mathematically safe, but a performance "foot gun" that can cause severe speed bottlenecks from CPU–TPU transfers. | **Marginal gains** (host CPU has only ~3x the memory of the TPU) | Last resort for massive optimizer states or memory-heavy data preparation/pre-processing steps. |
 
 ## Connections
 
@@ -225,6 +273,7 @@ tune XLA rematerialization flags to trade compute cycles for memory:
     -   [[query-workload-logs]]
     -   [[inspect-hlo-dumps]]
 -   **Playbooks**:
+    -   [[tpu-sdk-debugging-overview]]
     -   [[layered-debugging-framework]]
     -   [[general-ml-debugging]]
 -   **Symptoms**:

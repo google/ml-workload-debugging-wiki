@@ -9,24 +9,33 @@ import sys
 
 def main():
   parser = argparse.ArgumentParser(
-      description="Unmask masked log files using mappings.")
-  parser.add_argument("--input_file", required=True,
-                      help="Path to the masked input file")
-  parser.add_argument("--mappings_file", required=True,
-                      help="Path to the mappings JSON file")
-  parser.add_argument("--output_file", required=True,
-                      help="Path to write the unmasked output file")
+      description="Unmask masked log files using mappings."
+  )
+  parser.add_argument(
+      "--input_file", required=True, help="Path to the masked input file"
+  )
+  parser.add_argument(
+      "--mappings_file", required=True, help="Path to the mappings JSON file"
+  )
+  parser.add_argument(
+      "--output_file",
+      required=True,
+      help="Path to write the unmasked output file",
+  )
 
   args = parser.parse_args()
 
   if not os.path.exists(args.input_file):
-    print(f"Error: Input file {args.input_file} does not exist.",
-          file=sys.stderr)
+    print(
+        f"Error: Input file {args.input_file} does not exist.", file=sys.stderr
+    )
     sys.exit(1)
 
   if not os.path.exists(args.mappings_file):
-    print(f"Error: Mappings file {args.mappings_file} does not exist.",
-          file=sys.stderr)
+    print(
+        f"Error: Mappings file {args.mappings_file} does not exist.",
+        file=sys.stderr,
+    )
     sys.exit(1)
 
   with open(args.mappings_file, "r") as f:

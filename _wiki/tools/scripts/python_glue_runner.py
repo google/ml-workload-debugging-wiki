@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Executes and coordinates diagnostic workloads."""
 
+from collections.abc import Mapping
 import concurrent.futures
 import functools
+import importlib
 import json
 import os
+import pathlib
 import re
 import shlex
 import signal
@@ -13,7 +16,10 @@ import sys
 import time
 from typing import Any
 
-import agent_dispatch
+if __package__:
+  agent_dispatch = importlib.import_module(".agent_dispatch", __package__)
+else:
+  agent_dispatch = importlib.import_module("agent_dispatch")
 
 # What a batch LLM call can raise: agent_dispatch failures are RuntimeError
 # (including DispatchUnavailable) or TimeoutError; JSON/ID parsing raises
@@ -444,11 +450,7 @@ def script_level_mock(command: str, wiki_dir: str) -> str | None:
     # and this returned None silently -- which is why the one case whose
     # fixtures are keyed to scripts rather than to gcloud/kubectl ran blind.
     # Case dir is kept as a fallback for any caller staging them in place.
-    roots = [
-        r
-        for r in (os.environ.get("ACTIVE_MOCK_DATA_DIR"), case_dir)
-        if r
-    ]
+    roots = [r for r in (os.environ.get("ACTIVE_MOCK_DATA_DIR"), case_dir) if r]
     name = os.path.basename(mock_file)
     subdir = os.path.dirname(mock_file)
     for root in roots:
@@ -615,6 +617,7 @@ def resolve_output_path(out_path: str | None, wiki_dir: str) -> str:
 
 
 APPROVAL_FLAG = "--approved"
+HEADLESS_FLAG = "--headless"
 ATTEMPTS_JSON_PREFIX = "--attempts-json="
 
 
@@ -649,7 +652,7 @@ def approval_exempt(
 EXIT_APPROVAL_REQUIRED = 4
 
 # Exit code 77 (EX_NOPERM) is emitted by log_query.py and Cloud Logging actions
-# when IAM or authentication access is denied on the target GCP project.
+# when IAM/CAA/RAPT access is denied on the target GCP project.
 EXIT_ACCESS_DENIED = 77
 ACCESS_DENIED_CACHE_TTL_SECONDS = 900
 
@@ -670,11 +673,49 @@ CLOUD_LOGGING_ACTIONS = frozenset({
     "query-gce-system-events-by-zone",
     "resolve-workload-infra-specs",
     "pod-analyzer",
+    "classify-workload-state",
+    "list-jobset-runs",
+    "recover-jobset-spec-from-audit",
+    "scheduled-events-by-pool",
+    "decode-tas-pending-message",
+    "cube-ledger",
+    "check-failure-observability",
+    "check-rm-readiness",
+    "check-proxy-readiness",
+    "query-exit-codes",
+    "query-pod-exit-codes",
+    "locate-megascale-hang-timestamp",
+    "query-coordinator-logs-around-timestamp",
+    "diagnose-sflag-hang",
+    "get-node-from-pod-logs",
+    "map-physical-id-to-gke-instance",
 })
 
 AUTH_REFRESH_ACTIONS = frozenset({
     "gcloud-login",
 })
+
+HEADLESS_SKIP_ACTIONS = frozenset({
+    "gcloud-login",
+    "validate-workload",
+    "describe-reservation",
+})
+
+
+def is_headless_enabled(flag_set: bool) -> bool:
+  """Returns whether headless mode is enabled via CLI flag or environment.
+
+  Args:
+    flag_set: Whether `--headless` was explicitly passed on the command line.
+
+  Returns:
+    True when `flag_set` is True or `WIKI_HEADLESS` is set to a truthy token.
+  """
+  if flag_set:
+    return True
+  env_val = os.environ.get("WIKI_HEADLESS", "").strip().lower()
+  return env_val in ("1", "true", "yes", "on")
+
 
 _PARAM_ALIAS_MAP: dict[str, str] = {
     "workload": "workload_name",
@@ -724,10 +765,14 @@ _ACCESS_DENIED_MARKERS = (
     "access denied",
     "not authorized",
     "caller does not have permission",
+    "logging.logViews.access",
+    "logging.entries.list",
+    "roles/logging.viewer",
     "unauthenticated",
     "UNAUTHENTICATED",
     "Reauthentication failed",
     "invalid_grant",
+    "invalid_auth",
     "One or more resources require customer approval",
     "https://cloud.google.com/iam",
 )
@@ -779,7 +824,7 @@ def _extract_project_key(params: dict[str, Any]) -> str:
 def is_access_denied_output(
     returncode: int, stdout: str | None, stderr: str | None
 ) -> bool:
-  """Returns True if command failed due to GCP IAM or authentication denial."""
+  """Returns True if command failed due to GCP IAM/CAA/RAPT access denial."""
   if returncode == EXIT_ACCESS_DENIED:
     return True
   if returncode == 0:
@@ -1114,6 +1159,7 @@ _AUTH_EXPIRED_MARKERS = (
     "UNAUTHENTICATED",
     "Reauthentication failed",
     "invalid_grant",
+    "invalid_auth",
     "Credentials have expired",
     "token has expired",
 )
@@ -1269,17 +1315,79 @@ def evaluate_action_fallbacks(
   return matched_fallbacks
 
 
+def _handle_headless_skip(
+    action_name: str,
+    action_name_clean: str,
+    action_schema: Mapping[str, Any],
+    params: Mapping[str, Any],
+    wiki_dir: str,
+) -> dict[str, Any]:
+  """Builds, writes, and prints the structured skip payload in headless mode.
+
+  Args:
+    action_name: Raw action target string invoked on the CLI.
+    action_name_clean: Normalized action identifier without brackets or suffix.
+    action_schema: Parsed JSON schema mapping for the action.
+    params: Resolved parameter mapping passed to the action.
+    wiki_dir: Root directory of `_wiki` used to resolve relative output files.
+
+  Returns:
+    Structured `SKIPPED_HEADLESS` dictionary emitted to stdout and disk.
+  """
+  recommended_fallbacks = evaluate_action_fallbacks(
+      dict(action_schema),
+      dict(params),
+      EXIT_ACCESS_DENIED,
+      "",
+      "SKIPPED_HEADLESS",
+      {},
+  )
+  skip_payload: dict[str, Any] = {
+      "status": "SKIPPED_HEADLESS",
+      "execution_status": "SKIPPED_HEADLESS",
+      "skipped_action": action_name_clean,
+      "headless": True,
+      "message": (
+          "Skipped interactive or customer-project gcloud action"
+          f" '{action_name_clean}' in headless mode; use Public Cloud"
+          " Monitoring Cloud Logging/reservation sub-block telemetry actions"
+          " instead."
+      ),
+  }
+  if recommended_fallbacks:
+    skip_payload["recommended_fallbacks"] = recommended_fallbacks
+  out_target = params.get("output_file")
+  if out_target:
+    resolved_out = resolve_output_path(str(out_target), wiki_dir)
+    skip_payload["output_file"] = resolved_out
+    pathlib.Path(resolved_out).write_text(
+        json.dumps(skip_payload, indent=2), encoding="utf-8"
+    )
+  print(json.dumps(skip_payload))
+  print_summary_report(
+      action_name,
+      dict(action_schema),
+      dict(params),
+      {
+          "status": "SKIPPED_HEADLESS",
+          "execution_status": "SKIPPED_HEADLESS",
+      },
+  )
+  return skip_payload
+
+
 def main() -> None:
-  # `--approved`, `--auto-fallback`, and `--attempts-json=...` may appear
-  # anywhere; positional arguments remain <action_name> '<parameters_json>'.
+  # `--approved`, `--headless`, `--auto-fallback`, and `--attempts-json=...` may
+  # appear anywhere; positional arguments remain <action_name> '<params_json>'.
   approved = APPROVAL_FLAG in sys.argv[1:]
+  headless = is_headless_enabled(HEADLESS_FLAG in sys.argv[1:])
   auto_fallback = AUTO_FALLBACK_FLAG in sys.argv[1:]
   cli_attempts_arg = None
   argv = []
   i = 1
   while i < len(sys.argv):
     arg = sys.argv[i]
-    if arg in (APPROVAL_FLAG, AUTO_FALLBACK_FLAG):
+    if arg in (APPROVAL_FLAG, HEADLESS_FLAG, AUTO_FALLBACK_FLAG):
       i += 1
       continue
     if arg.startswith(ATTEMPTS_JSON_PREFIX):
@@ -1296,7 +1404,7 @@ def main() -> None:
   if len(argv) < 2:
     print(
         "Usage: python_glue_runner.py <action_name> '<parameters_json>'"
-        f" [{APPROVAL_FLAG}] [{AUTO_FALLBACK_FLAG}]"
+        f" [{APPROVAL_FLAG}] [{HEADLESS_FLAG}] [{AUTO_FALLBACK_FLAG}]"
         " [--attempts-json='<attempts_json_or_@file>']",
         file=sys.stderr,
     )
@@ -1356,6 +1464,7 @@ def main() -> None:
 
   if isinstance(params, list):
     params = {"batch_params": params}
+  _expand_param_aliases(params)
 
   if "instruction" not in action_schema:
     print("Error: Action schema has no 'instruction' field.", file=sys.stderr)
@@ -1380,12 +1489,21 @@ def main() -> None:
     )
     sys.exit(0)
 
+  if headless and action_name_clean in HEADLESS_SKIP_ACTIONS:
+    _handle_headless_skip(
+        action_name, action_name_clean, action_schema, params, wiki_dir
+    )
+    sys.exit(0)
+
   # Enforce `requires_approval` here rather than trusting every caller to: an
   # agent that skips the conversational approval step would otherwise run a
   # mutating Action unchallenged. The first line matches the approval
   # convention that query_interface.py watch for.
-  if (action_schema.get("requires_approval") and not approved
-      and not approval_exempt(action_schema, params)):
+  if (
+      action_schema.get("requires_approval")
+      and not approved
+      and not approval_exempt(action_schema, params)
+  ):
     preview = interpolate_command(run_template, params)
     print(
         f"Awaiting user approval for mutating action '{action_name}' with"
@@ -1398,7 +1516,9 @@ def main() -> None:
         file=sys.stderr,
     )
     print_summary_report(
-        action_name, action_schema, params,
+        action_name,
+        action_schema,
+        params,
         {"execution_status": "APPROVAL_REQUIRED"},
     )
     sys.exit(EXIT_APPROVAL_REQUIRED)
@@ -1439,7 +1559,7 @@ def main() -> None:
       symptoms_dir = resolve_input_path(raw_symptoms, wiki_dir)
       output_file = resolve_output_path(raw_out, wiki_dir)
 
-      if not os.path.exists(triage_results_file):
+      if not triage_results_file or not os.path.exists(triage_results_file):
         print(
             f"Error: triage_results_file {triage_results_file} not found.",
             file=sys.stderr,
@@ -1464,13 +1584,10 @@ def main() -> None:
           id_match = _LOG_ID_RE.search(entry)
           if id_match:
             log_id = int(id_match.group(1))
-            matching_logs.append({
-                "id": log_id,
-                "raw": entry
-            })
+            matching_logs.append({"id": log_id, "raw": entry})
 
       symptoms_catalog = []
-      if os.path.exists(symptoms_dir):
+      if symptoms_dir and os.path.exists(symptoms_dir):
         for filename in sorted(os.listdir(symptoms_dir)):
           if filename.endswith(".md"):
             filepath = os.path.join(symptoms_dir, filename)
@@ -1481,7 +1598,7 @@ def main() -> None:
                   "symptom_page": symptom_page,
                   "title": parsed["title"] or symptom_page,
                   "description": parsed["description"],
-                  "examples": parsed["examples"]
+                  "examples": parsed["examples"],
               })
             except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
               print(
@@ -1546,7 +1663,7 @@ def main() -> None:
       symptom_title_map = {
           item["symptom_page"]: item["title"] for item in symptoms_catalog
       }
-      s_dir_abs = os.path.abspath(symptoms_dir)
+      s_dir_abs = os.path.abspath(symptoms_dir or "")
 
       report_lines = [
           "# Semantic Symptom Matching Report",
@@ -1658,11 +1775,12 @@ def main() -> None:
       )
       output_file = resolve_output_path(raw_out, wiki_dir)
 
-      if not os.path.exists(logs_file):
+      if not logs_file or not os.path.exists(logs_file):
         print(f"Error: logs_file {logs_file} not found.", file=sys.stderr)
         sys.exit(1)
 
-      logs_content = open(logs_file, "r", encoding="utf-8").read()
+      with open(logs_file, "r", encoding="utf-8") as lf:
+        logs_content = lf.read()
       parts = _LOG_ID_SPLIT_RE.split(logs_content)
       logs_list = []
       if len(parts) > 1:
@@ -1672,7 +1790,7 @@ def main() -> None:
           logs_list.append({
               "id": log_id,
               "raw": f"[ID: {log_id}] {log_text}",
-              "content": log_text
+              "content": log_text,
           })
 
       reverse_map = {}
@@ -1718,7 +1836,7 @@ def main() -> None:
       for i in range(0, len(logs_list), batch_size):
         batches.append(logs_list[i : i + batch_size])
 
-      results = [None] * len(batches)
+      results: list[list[str] | None] = [None] * len(batches)
 
       default_workers = os.cpu_count() or 2
 
@@ -1760,7 +1878,8 @@ def main() -> None:
 
       consolidated_annotations = []
       for batch_res in results:
-        consolidated_annotations.extend(batch_res)
+        if batch_res:
+          consolidated_annotations.extend(batch_res)
 
       os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
       with open(output_file, "w", encoding="utf-8") as out_f:
@@ -1791,24 +1910,34 @@ def main() -> None:
       # ai-analyze-ici-wave)
       if params.get("logs_file") and not params.get("logs"):
         resolved_logs = resolve_input_path(params["logs_file"], wiki_dir)
-        if os.path.exists(resolved_logs):
+        if resolved_logs and os.path.exists(resolved_logs):
           with open(resolved_logs, "r", encoding="utf-8") as lf:
             params["logs"] = lf.read()
       prompt = action_schema.get("prompt", "")
       model = action_schema.get("model", "flash")
       profile = action_schema.get("profile", DEFAULT_AI_PROFILE)
+      token_to_val: dict[str, str] = {}
       for p, val in params.items():
-        val_str = str(val)
-        prompt = prompt.replace(f"${{{p}}}", val_str).replace(f"<{p}>", val_str)
+        val_str = re.sub(
+            r"<(\s*/?\s*untrusted_[a-z_]+\b[^>]*)>",
+            r"&lt;\1&gt;",
+            str(val),
+            flags=re.IGNORECASE,
+        )
+        token_to_val[f"${{{p}}}"] = val_str
+        token_to_val[f"<{p}>"] = val_str
+      if token_to_val:
+        placeholder_re = re.compile(
+            "|".join(re.escape(token) for token in token_to_val)
+        )
+        prompt = placeholder_re.sub(lambda m: token_to_val[m.group(0)], prompt)
 
       print(
           f"[Glue Runner] Executing general AI action ({action_name}) with"
           f" model {model}...",
           file=sys.stderr,
       )
-      res_text = invoke_llm_query(
-          model, profile, prompt, root_dir=wiki_dir
-      )
+      res_text = invoke_llm_query(model, profile, prompt, root_dir=wiki_dir)
       sys.stdout.write(res_text)
       if not res_text.endswith("\n"):
         sys.stdout.write("\n")
@@ -1884,10 +2013,8 @@ def main() -> None:
           "cached_from_action": cb_entry.get("cached_from_action", ""),
           "message": (
               "Cloud Logging / GCP API access is denied for this project"
-              " (cached from prior exit 77). Skipping redundant query; use"
-              ""
-              " refresh credentials via gcloud-auth-login / gcloud-auth-login /"
-              " gcloud-login."
+              " (cached from prior exit 77). Skipping redundant query; refresh"
+              " credentials via gcloud-login."
           ),
           **(
               {"recommended_fallbacks": recommended_fallbacks}
@@ -1909,7 +2036,9 @@ def main() -> None:
             f" {json.dumps(recommended_fallbacks)}",
             file=sys.stderr,
         )
-      cb_metrics = {"execution_status": "ACCESS_DENIED_CIRCUIT_BREAKER"}
+      cb_metrics: dict[str, Any] = {
+          "execution_status": "ACCESS_DENIED_CIRCUIT_BREAKER"
+      }
       if recommended_fallbacks:
         cb_metrics["recommended_fallbacks"] = [
             fb["action"] for fb in recommended_fallbacks
@@ -1959,15 +2088,10 @@ def main() -> None:
     batch_items = params.pop("batch_params")
   elif isinstance(params.get("attempts"), list) and "attempts" not in declared:
     batch_items = params.pop("attempts")
-  elif (
-      isinstance(params.get("host_id"), str)
-      and "," in params["host_id"]
-  ):
+  elif isinstance(params.get("host_id"), str) and "," in params["host_id"]:
     raw_machines = params.pop("host_id")
     batch_items = [
-        {"host_id": m.strip()}
-        for m in raw_machines.split(",")
-        if m.strip()
+        {"host_id": m.strip()} for m in raw_machines.split(",") if m.strip()
     ]
 
   if batch_items is not None:
@@ -2277,13 +2401,16 @@ def main() -> None:
           file=sys.stderr,
       )
       fb_env = dict(os.environ, WIKI_FALLBACK_DEPTH="1")
+      fb_cmd = [
+          sys.executable,
+          os.path.abspath(__file__),
+          fb_name,
+          json.dumps(fb_params),
+      ]
+      if headless:
+        fb_cmd.append(HEADLESS_FLAG)
       fb_proc = subprocess.run(
-          [
-              sys.executable,
-              os.path.abspath(__file__),
-              fb_name,
-              json.dumps(fb_params),
-          ],
+          fb_cmd,
           capture_output=True,
           text=True,
           env=fb_env,
@@ -2297,6 +2424,7 @@ def main() -> None:
       sys.exit(fb_proc.returncode)
 
   sys.exit(returncode)
+
 
 if __name__ == "__main__":
   try:

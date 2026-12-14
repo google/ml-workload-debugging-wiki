@@ -1,14 +1,15 @@
 {
   "title": "Get JobSet Leader Logs",
   "type": "action",
-  "description": "[TPU McJax Only] Get logs for completion-index=0 pods in a JobSet.",
+  "description": "Get live logs for completion-index=0 leader pods in a JobSet (McJax or Pathways).",
   "internal_only": false,
   "tags": [
     "tpu",
+    "pathways",
     "training"
   ],
   "created": "2026-06-11",
-  "updated": "2026-06-11",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],

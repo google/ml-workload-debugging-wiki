@@ -2,9 +2,9 @@
 title: Cloud Logging Gotchas
 type: playbook
 internal_only: false
-tags: [tpu, training]
+tags: [tpu, pathways, training, logging]
 created: 2026-06-13
-updated: 2026-10-06
+updated: 2026-11-11
 ---
 
 
@@ -93,6 +93,18 @@ as its siblings.
 -   `kubectl get events` keeps only about 1 h; read the `events` log in Cloud
     Logging for anything older (Scheduled events grouped by node pool show where
     each run's pods landed).
+
+### 15. 30-day `k8s_container` retention vs 400-day `cloudaudit.googleapis.com/activity` & Kueue quota leaks
+
+-   Default Cloud Logging retention for `k8s_container` and `k8s_pod` logs is
+    **30 days**, whereas `cloudaudit.googleapis.com/activity` logs are retained
+    for **400 days**. For older incidents where container logs have expired,
+    fall back to Cloud Audit logs to verify cluster/workload lifecycle and node
+    events.
+-   When diagnosing Kueue `insufficient unused quota` errors, live
+    `kubectl get workloads` only reflects currently surviving objects. Query
+    historical `logName:events` and Kubernetes audit logs (`workloads` /
+    `jobsets`) to attribute leaked prior failed retries holding quota.
 
 ## Connections
 

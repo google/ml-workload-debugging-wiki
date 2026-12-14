@@ -26,7 +26,9 @@ from collections.abc import Iterable, Mapping, Sequence
 import concurrent.futures
 import dataclasses
 import datetime
+import importlib
 import json
+import os
 import random
 import re
 import subprocess
@@ -34,7 +36,11 @@ import sys
 import time
 from typing import Any
 
-import log_query
+if __package__:
+  log_query = importlib.import_module(".log_query", __package__)
+else:
+  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+  log_query = importlib.import_module("log_query")
 
 # `lost connection to peer at http://machine/gke-tpu-node-pool-xxxx/events#...`
 PEER_RE = re.compile(
@@ -76,7 +82,7 @@ MEGASCALE_MORE_RE = re.compile(r"\s+and\s+\d+\s+more devices\.?\s*$")
 #   \nThe first task at the barrier: %s. Some timed out task names:\n%s"
 # Task names are "/job:<job>/replica:0/task:<id>" (tsl GetTaskName) or a bare
 # int (pjrt copy); at most kPendingStragglerLogLimit-1 = 2 names are listed.
-# Wiki: playbooks/rca-invariants.md (#4), srcs/cases/incident-rca-cards-review-
+# Wiki: playbooks/rca-invariants.md (#4)
 # 2026-10.md excerpt 4 ("... 1023/1024. The first task at the barrier: 466.
 # Some timed out task names: 106").
 BARRIER_TIMEOUT_RE = re.compile(r"Barrier timed out\. Id: (\S+)")
@@ -101,7 +107,11 @@ UNHEALTHY_RE = re.compile(
 )
 TASK_TOKEN_RE = re.compile(r"^(?:/job:[\w-]+/replica:\d+/task:)?(\d+)$")
 
-MEGASCALE_TERMS = ("Potential culprit workers", "Potential cause")
+MEGASCALE_TERMS = (
+    "Potential culprit workers",
+    "Potential cause",
+    "Megascale detects a hang",
+)
 BARRIER_TERMS = (
     "Barrier timed out",
     "heartbeat timeout",
@@ -120,6 +130,19 @@ EARLY_ERROR_TERMS = (
     "halted prematurely",
     "RuntimeUnexpectedCoreHalt",
     "*** SIGILL",
+    "Check failed:",
+    "CivetException",
+    "Connection refused",
+    "Unable to init placement",
+    "JaxRuntimeError",
+    "Cannot access content",
+    "403",
+    "Memory cgroup out of memory",
+    "Killed process",
+    "EADDRINUSE",
+    "DATA_LOSS",
+    "FAILED_PRECONDITION",
+    "Specified 'force': removing existing directory",
 )
 _VICTIM_MARKERS = (
     "Barrier timed out",
@@ -230,6 +253,7 @@ def gcloud_read(
       break
     delay = _BACKOFF_SECONDS[attempt]
     time.sleep(delay + random.uniform(0, delay / 2))
+  assert error is not None
   print(f"Warning: query {label} FAILED: {error['error']}", file=sys.stderr)
   return None, error
 
@@ -256,8 +280,8 @@ def run_query(
     end: Window end (RFC3339).
     term: Substring to match in textPayload or jsonPayload.message.
     limit: Maximum number of log entries to read.
-    end_inclusive: Whether `end` itself is included; adjacent slices pass
-      False so an entry on a shared boundary is counted once.
+    end_inclusive: Whether `end` itself is included; adjacent slices pass False
+      so an entry on a shared boundary is counted once.
 
   Returns:
     A (lines, entry_count, truncated) tuple: the non-empty output lines, the
@@ -283,6 +307,7 @@ def run_query(
           "value(timestamp,resource.labels.pod_name,textPayload,"
           "jsonPayload.message)"
       ),
+      timeout=120,
   )
   lines = [ln for ln in out.splitlines() if ln.strip()]
   # --limit bounds log ENTRIES, but multi-line payloads (stack traces) emit
@@ -426,8 +451,8 @@ def cluster_incidents(
 
   Args:
     events: Parsed events with timestamp, reporting_pod and culprit_node keys.
-    window_seconds: Maximum seconds after an incident's first event for a
-      later event on the same node to join it.
+    window_seconds: Maximum seconds after an incident's first event for a later
+      event on the same node to join it.
 
   Returns:
     The incidents, sorted by first_seen.
@@ -439,7 +464,7 @@ def cluster_incidents(
   incidents = []
   for node, evs in by_node.items():
     evs.sort(key=lambda event: event["timestamp"])
-    current = None
+    current: dict[str, Any] | None = None
     for event in evs:
       epoch = _to_epoch(event["timestamp"])
       # Anchor the window to the incident's FIRST event, not the most recent
@@ -535,6 +560,9 @@ def run_query_terms(
     end: str,
     terms: Sequence[str],
     limit: int,
+    selector: str = "",
+    cluster_name: str = "",
+    namespace: str = "",
 ) -> QueryResult:
   """Runs one OR-query over `terms` for the workload's container logs.
 
@@ -549,6 +577,9 @@ def run_query_terms(
     end: Window end (RFC3339).
     terms: Substrings OR-ed over textPayload and jsonPayload.message.
     limit: Entry cap for the read.
+    selector: Optional pre-probed workload selector clause.
+    cluster_name: Optional exact GKE cluster scope.
+    namespace: Optional exact namespace scope.
 
   Returns:
     (entries, error or None, truncated).
@@ -556,11 +587,18 @@ def run_query_terms(
   clause = " OR ".join(
       f'textPayload:"{term}" OR jsonPayload.message:"{term}"' for term in terms
   )
-  log_filter = (
-      'resource.type="k8s_container" AND '
-      f'resource.labels.pod_name:"{workload_name}-" AND '
-      f'timestamp>="{start}" AND timestamp<="{end}" AND ({clause})'
+  scope = log_query.scope_clauses(cluster_name, namespace)
+  sel = selector or f'resource.labels.pod_name:"{workload_name}-"'
+  parts = (
+      ['resource.type="k8s_container"', sel]
+      + scope
+      + [
+          f'timestamp>="{start}"',
+          f'timestamp<="{end}"',
+          f"({clause})",
+      ]
   )
+  log_filter = " AND ".join(parts)
   command = [
       "gcloud",
       "logging",
@@ -580,7 +618,7 @@ def run_query_terms(
       ),
   ]
   stdout, error = gcloud_read(command, query_label(terms))
-  if error:
+  if error or stdout is None:
     return [], error, False
   entries = group_entries(
       [line for line in stdout.splitlines() if line.strip()]
@@ -640,7 +678,7 @@ def _task_tokens(text: str) -> list[int]:
   return tasks
 
 
-def parse_megascale(payload: str) -> dict[str, object] | None:
+def parse_megascale(payload: str) -> dict[str, Any] | None:
   """Parses a Megascale digest line.
 
   Args:
@@ -666,7 +704,7 @@ def parse_megascale(payload: str) -> dict[str, object] | None:
   }
 
 
-def parse_non_arriving(payload: str) -> list[dict[str, object]]:
+def parse_non_arriving(payload: str) -> list[dict[str, Any]]:
   """Finds tasks that did not reach a barrier or stopped heartbeating.
 
   Args:
@@ -953,7 +991,7 @@ def analyze_non_pathways(
     error_entries: Sequence[LogEntry],
     hosts_per_slice: int = 0,
     top_n: int = 5,
-) -> dict[str, object]:
+) -> dict[str, Any]:
   """Builds the non-Pathways report keys from parsed entries (no I/O).
 
   Args:
@@ -1067,7 +1105,10 @@ class QueryOutcomes:
 
 
 def fetch_entries(
-    outcomes: QueryOutcomes, args: argparse.Namespace, terms: Sequence[str]
+    outcomes: QueryOutcomes,
+    args: argparse.Namespace,
+    terms: Sequence[str],
+    selector: str = "",
 ) -> list[LogEntry]:
   """Runs one term-group query and records its outcome.
 
@@ -1075,21 +1116,23 @@ def fetch_entries(
     outcomes: Accumulator the query outcome is recorded in.
     args: Parsed command-line flags.
     terms: The term group to query.
+    selector: Optional pre-probed workload selector clause.
 
   Returns:
     The parsed entries.
   """
-  raw_entries = outcomes.record(
-      query_label(terms),
-      run_query_terms(
-          args.project_id,
-          args.workload_name,
-          args.start,
-          args.end,
-          terms,
-          args.limit,
-      ),
+  result = run_query_terms(
+      args.project_id,
+      args.workload_name,
+      args.start,
+      args.end,
+      terms,
+      args.limit,
+      selector=selector,
+      cluster_name=args.cluster_name,
+      namespace=args.namespace,
   )
+  raw_entries = outcomes.record(query_label(terms), result)
   parsed_entries = []
   for raw in raw_entries:
     parsed = parse_entry(raw)
@@ -1199,7 +1242,13 @@ def main() -> None:
       default=0,
       help="Slice width for concurrent queries; 0 = auto (360 if > 1 day).",
   )
-  parser.add_argument("--max_workers", type=int, default=8)
+  parser.add_argument(
+      "--max_workers",
+      "--max_concurrent_workers",
+      dest="max_workers",
+      type=int,
+      default=8,
+  )
   parser.add_argument(
       "--hosts_per_slice",
       type=int,
@@ -1232,31 +1281,103 @@ def main() -> None:
         ['resource.type="k8s_container"', selector]
         + log_query.scope_clauses(args.cluster_name, args.namespace)
     )
-    for term in SEARCH_TERMS:
-      term_lines[term], term_stats[term] = query_term(
-          args.project_id,
-          base_filter,
-          args.start,
-          args.end,
-          term,
-          args.limit,
-          slice_minutes,
-          args.max_workers,
+    workers = max(1, int(args.max_workers or 8))
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+    try:
+      windows = list(
+          log_query.split_window(args.start, args.end, slice_minutes)
       )
-      slice_errors = term_stats[term].pop("errors", None)
-      if slice_errors:
-        for err in slice_errors:
+      last = len(windows) - 1
+      slice_futs = {
+          term: [
+              (
+                  win,
+                  pool.submit(
+                      run_query,
+                      args.project_id,
+                      base_filter,
+                      win[0],
+                      win[1],
+                      term,
+                      args.limit,
+                      end_inclusive=(idx == last),
+                  ),
+              )
+              for idx, win in enumerate(windows)
+          ]
+          for term in SEARCH_TERMS
+      }
+      non_pw_futures = {
+          name: pool.submit(
+              run_query_terms,
+              args.project_id,
+              args.workload_name,
+              args.start,
+              args.end,
+              terms,
+              args.limit,
+              selector=selector,
+              cluster_name=args.cluster_name,
+              namespace=args.namespace,
+          )
+          for name, terms in (
+              ("megascale", MEGASCALE_TERMS),
+              ("barrier", BARRIER_TERMS),
+              ("error", EARLY_ERROR_TERMS),
+          )
+      }
+      for term in SEARCH_TERMS:
+        lines, truncated_slices, slice_errors, total = [], [], [], 0
+        for win, fut in slice_futs[term]:
+          rows, second, truncated = fut.result()
+          lines.extend(rows)
+          if isinstance(second, int):
+            entries = second
+          else:
+            entries = sum(1 for ln in rows if _ENTRY_START_RE.match(ln))
+            if isinstance(second, dict):
+              slice_errors.append(second)
+          total += entries
+          if truncated:
+            truncated_slices.append(win)
+        stats = {
+            "slices": len(windows),
+            "entries": total,
+            "truncated": bool(truncated_slices),
+            "truncated_slices": truncated_slices,
+        }
+        if slice_errors:
+          stats["errors"] = slice_errors
+        term_lines[term] = lines
+        term_stats[term] = stats
+        if slice_errors:
+          for err in slice_errors:
+            outcomes.record(
+                f"pathways:{term}",
+                ([], err, term_stats[term]["truncated"]),
+            )
+        else:
           outcomes.record(
               f"pathways:{term}",
-              ([], err, term_stats[term]["truncated"]),
+              (term_lines[term], None, term_stats[term]["truncated"]),
           )
-      else:
-        outcomes.record(
-            f"pathways:{term}",
-            (term_lines[term], None, term_stats[term]["truncated"]),
-        )
+      raw_megascale = outcomes.record(
+          query_label(MEGASCALE_TERMS), non_pw_futures["megascale"].result()
+      )
+      raw_barrier = outcomes.record(
+          query_label(BARRIER_TERMS), non_pw_futures["barrier"].result()
+      )
+      raw_error = outcomes.record(
+          query_label(EARLY_ERROR_TERMS), non_pw_futures["error"].result()
+      )
+    except log_query.LoggingQueryError:
+      pool.shutdown(wait=False, cancel_futures=True)
+      raise
+    finally:
+      pool.shutdown(wait=False)
   except log_query.LoggingQueryError as exc:
     log_query.fail(exc, "extract-culprit-hosts")
+    return
 
   events = []
   seen = set()
@@ -1290,11 +1411,16 @@ def main() -> None:
       node for node, count in offences.items() if count > 1
   )
 
-  # Non-Pathways families. Always run: a Pathways job can also hit a barrier,
-  # and the earliest-error ranking is the fallback when nothing names a host.
-  megascale_entries = fetch_entries(outcomes, args, MEGASCALE_TERMS)
-  barrier_entries = fetch_entries(outcomes, args, BARRIER_TERMS)
-  error_entries = fetch_entries(outcomes, args, EARLY_ERROR_TERMS)
+  # Non-Pathways families parsed from concurrent reads above.
+  megascale_entries = [
+      p for p in (parse_entry(r) for r in raw_megascale) if p is not None
+  ]
+  barrier_entries = [
+      p for p in (parse_entry(r) for r in raw_barrier) if p is not None
+  ]
+  error_entries = [
+      p for p in (parse_entry(r) for r in raw_error) if p is not None
+  ]
   extra = analyze_non_pathways(
       megascale_entries,
       barrier_entries,

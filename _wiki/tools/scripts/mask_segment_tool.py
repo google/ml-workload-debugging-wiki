@@ -22,8 +22,12 @@ TOKEN_TYPE_WHITESPACE = "WHITESPACE"
 TOKEN_TYPE_IPV4_ADDRESS = "IPV4_ADDRESS"
 TOKEN_TYPE_IPV6_ADDRESS = "IPV6_ADDRESS"
 TOKEN_TYPE_TIMESTAMP = "TIMESTAMP"
-TOKEN_TYPE_CAPITALIZED_ALPHABET_WITH_UNDERSCORES = "CAPITALIZED_ALPHABET_WITH_UNDERSCORES"
-TOKEN_TYPE_LOWERCASE_ALPHABET_WITH_UNDERSCORES = "LOWERCASE_ALPHABET_WITH_UNDERSCORES"
+TOKEN_TYPE_CAPITALIZED_ALPHABET_WITH_UNDERSCORES = (
+    "CAPITALIZED_ALPHABET_WITH_UNDERSCORES"
+)
+TOKEN_TYPE_LOWERCASE_ALPHABET_WITH_UNDERSCORES = (
+    "LOWERCASE_ALPHABET_WITH_UNDERSCORES"
+)
 TOKEN_TYPE_BOOLEAN = "BOOLEAN"
 TOKEN_TYPE_TPU_TOPOLOGY = "TPU_TOPOLOGY"
 TOKEN_TYPE_TIME_UNIT = "TIME_UNIT"
@@ -42,12 +46,8 @@ NUMBER_AFTER_ALPHABET_WITH_MORE_ALPHABETS_OR_NUMBERS_REGEX = re.compile(
 )
 HEX_NUMBER_REGEX = re.compile(r"^0x[0-9a-fA-F]+$")
 LINUX_FILEPATH_REGEX = re.compile(r"^(/(/?[\w.=_-]+))+$")
-WINDOWS_FILEPATH_REGEX = re.compile(
-    r"^[a-zA-Z]:\\([\w\-\_\.]+\\)*[\w\-\_\.]+$"
-)
-IPV4_ADDRESS_REGEX = re.compile(
-    r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?$"
-)
+WINDOWS_FILEPATH_REGEX = re.compile(r"^[a-zA-Z]:\\([\w\-\_\.]+\\)*[\w\-\_\.]+$")
+IPV4_ADDRESS_REGEX = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?$")
 IPV6_ADDRESS_REGEX = re.compile(
     r"^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|"
     r"([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}"
@@ -86,7 +86,7 @@ PCIE_ADDRESS_REGEX = re.compile(
 # Matches standard Fully Qualified Domain Name (FQDN) hostnames
 HOSTNAME_REGEX = re.compile(r"^[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+\.[a-zA-Z]{2,}$")
 
-# Matches standard worker tasks hostnames (e.g. worker-host-1, worker-host-2)
+# Matches standard worker hostnames (e.g. worker-host-1, worker-host-2)
 HOST_REGEX = re.compile(r"^[a-z]{4,7}[0-9]{1,3}$")
 
 # Matches composite cell/location hostnames from cluster index table
@@ -103,7 +103,7 @@ JSON_SYNTAX_CHARACTERS = ['"', "'", "{", "}", "[", "]", ","]
 TOKEN_SEPARATOR = ""  # Empty string separator to join tokens
 SPAN_SEPARATOR = "\n"
 
-# Default Masked Types (from loganalyzer.py)
+# Default Masked Types (from loganalyzer.go)
 DEFAULT_MASKED_TYPES = [
     TOKEN_TYPE_NUMBER,
     TOKEN_TYPE_NUMBER_ALPHABET,
@@ -433,6 +433,7 @@ def main() -> None:
   else:
     for r in results:
       print(r["masked_string"])
+
 
 if __name__ == "__main__":
   main()

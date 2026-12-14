@@ -7,7 +7,7 @@ tags:
 - pathways
 - training
 created: 2026-06-13
-updated: 2026-10-16
+updated: 2026-11-11
 ---
 
 
@@ -23,8 +23,14 @@ CPU.
 
 *   **Container Deployment**: In GKE deployments (including `xpk` and Cluster
     Director), the Colocated Python sidecar runs as a companion container inside
-    each TPU worker Pod alongside `pathways-worker`, typically using the same
-    user workload container image and starting a gRPC server (`server.py`).
+    each TPU worker Pod alongside `pathways-worker` (usually as a native sidecar
+    `initContainer` with `restartPolicy: Always`), typically using the same user
+    workload container image, setting `GRPC_SERVER_ADDRESS` (port `50051`) and
+    `CLOUD_PATHWAYS_SIDECAR_SHM_DIRECTORY`, sharing a memory volume with
+    `pathways-worker`, and logging `Registering remote Python CPU backend` or
+    `Installed shared memory allocator for remote Python` at startup. Custom
+    sidecar container names can be discovered via `--action=neighbors` or passed
+    via `--sidecar_container` in [[debug-workload-script]].
 
 *   **gRPC Transport**: Each `pathways-worker` communicates with its local
     Colocated Python sidecar over a custom versioned protocol on gRPC transport
@@ -73,12 +79,11 @@ manager and pass `array_metadata_store=None` (MaxText commit
 Unhandled Python exceptions raised inside Colocated Python dataset loading or
 batch formation (such as `np.split` raising
 `ValueError: array split does not result in an equal division` / `ValueError:
-Unable to put to devices shape (2,
-
-8192\) with local device count 4 at
-['inputs']`in`multihost_dataloading.py:form_global_array_colocated_python`when`grain_use_elastic_iterator=True`,`packing=False`, and`grain_worker_count >
-0`in`example-elastic-workload`) abort the IFRT operation and surface on the Pathways coordinator (`pathways-head`)
-as:
+Unable to put to devices shape (2, 8192) with local device count 4 at
+['inputs']` in `multihost_dataloading.py:form_global_array_colocated_python`
+when `grain_use_elastic_iterator=True`, `packing=False`, and
+`grain_worker_count > 0` in `example-elastic-workload`) abort the IFRT operation
+and surface on the Pathways coordinator (`pathways-head`) as:
 
 ```text
 While processing examples for unknown_output_specs_and_push_result.<id> [type.googleapis.com/ifrt.UserContext='<id>'] [type.googleapis.com/pathwaysutils.PyException='']
@@ -103,6 +108,43 @@ In 4x1k (4,096-chip) elastic snapshot workloads using Colocated Python (e.g.,
 > `bash: line 88: 9 Aborted (core dumped)`). Increase the `step-timebomb`
 > timeout to `>=1800s` or pause/reset the watchdog during `recover()` (see
 > [[step-timebomb-watchdog]]).
+
+## Known Sidecar Failure Modes & Workarounds
+
+-   **Concurrent GCS Checkpoint Deserialization Segfault / GC Deadlock**:
+    Concurrent GCS checkpoint deserialization inside `colocated-python-sidecar`
+    can trigger a segfault or Python GC deadlock, surfacing as
+    `DEADLINE_EXCEEDED: lost connection to peer`. Mitigate by throttling
+    concurrent restore threads or upgrading to fixed sidecar images.
+-   **High-Concurrency Checkpoint-Loading gRPC Stream Stall**: Under high
+    checkpoint-loading concurrency, `load_to_cpu` is never issued and the gRPC
+    stream stalls, causing `DEADLINE_EXCEEDED: lost connection to peer` and
+    `WatchDog Timebomb for MegaScale cancellation`. Mitigate by throttling
+    dataloading/checkpoint concurrency or upgrading to
+    `sidecar:2026_04_13-python_3.12-jax_0.8.3`.
+-   **Method Registration Drift Across Elastic Reshards**: Elastic resharding
+    can leave sidecar method registrations out of sync, raising
+    `JaxRuntimeError: NOT_FOUND: Execute event error: Method
+    'sidecar._get_next.<id>' not found` (or
+    `ALREADY_EXISTS: ... already registered`). Fixed in images >= `2026-02-24`
+    (`cloud_pathways.runtime_20260304_RC00`).
+-   **`RemoteIteratorWrapper.save_state` Scalar Conversion Error**:
+    `multihost_dataloading.py:226` raises
+    `ValueError: can only convert an array of size 1 to a Python scalar` when
+    `jax.local_devices()` returns inactive elastic slices, causing a downstream
+    [[megascale-hang]]. Mitigate with `elastic_enabled=False` or disabling
+    `colocated_python_data_input` (or upgrade past the fix).
+-   **Unpublished `colocated_python_server:jax-0.5.1` Image Tag**:
+    `ImagePullBackOff` (`manifest unknown`) on
+    `colocated_python_server:jax-0.5.1` occurs because `jax-0.5.1` was never
+    published; use `jax-0.5.3`.
+-   **Leftover `--sidecar_name=external` Without Deployed Sidecar**: Worker
+    fails connecting to `127.0.0.1:50051 Connection refused`, proxy logs
+    `Sidecar initialization failed`, and `jax-tpu` stalls then hits
+    [[ifrt-proxy-terminated]]. Remove `--sidecar_name=external` or deploy the
+    sidecar container.
+-   **Worker Host RAM OOM During Save (`/tmp/sidecar` Double-Copy)**: See
+    [[pathways-worker-host-oom]].
 
 ## Connections
 

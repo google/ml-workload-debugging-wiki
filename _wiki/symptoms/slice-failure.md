@@ -7,6 +7,7 @@ created: 2026-05-13
 updated: 2026-10-03
 ---
 
+
 ## Symptom signature
 
 SliceBuilder ICI slice failure:
@@ -32,7 +33,7 @@ Like barrier timeouts, it usually reports an earlier failure. Failure types:
 
 1.  Read earlier logs on the same worker. If app logs are silent, check K8s
     events for evictions or OOMs.
-2.  Use the following Session Leader message to find the right worker.
+2.  Use the following Session Master message to find the right worker.
 3.  No root cause in logs: investigate by unique exit codes
     ([[exit-code-investigation]]).
 4.  **Retry**: Retry the workload to see if it's a reproducible hardware issue

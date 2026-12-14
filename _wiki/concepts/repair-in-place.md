@@ -55,7 +55,7 @@ Replace (R&R)**:
     place can hide a recidivist. On the one cluster studied, a host had 3
     `hostError` events in 3 days; each restart in place succeeded without
     permanently taking the host out of service. It became a candidate for R&R.
-    Use [[detect-flapping-machines]].
+    See Tpu7X Machine Flapping.
 
 ## Connections
 
@@ -63,7 +63,6 @@ Replace (R&R)**:
     -   [[node-isolation-methodology]]
 -   **Concepts**:
     -   [[ai-hypercomputer]]
+    -   [[repair-in-place]]
 -   **Actions**:
-    -   [[detect-flapping-machines]]
-    -   [[query-disruption-events]]
     -   [[query-gce-system-events-by-zone]]

@@ -1,3 +1,4 @@
+
 <!-- mdformat global-off -->
 # Investigation Workflow Trace: {{WORKLOAD}}
 

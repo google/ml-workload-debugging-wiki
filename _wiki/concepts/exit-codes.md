@@ -2,10 +2,11 @@
 title: Exit Codes
 type: concept
 internal_only: false
-tags: [tpu, training]
+tags: [tpu, pathways, training]
 created: 2026-06-11
-updated: 2026-10-20
+updated: 2026-11-11
 ---
+
 
 When debugging a complex ML workload failure, exit codes returned by workers and
 pods are crucial for identifying the root cause. This page documents the
@@ -27,7 +28,14 @@ interpretation and recommended actions for common exit codes.
     worker aborted because the JAX coordination service notified it that
     *another* worker has failed or exited. This is a cascade abort (symptom),
     not the root cause.
+-   **Pathways Worker `SIGABRT` (`pjrt_c_api_status_utils.cc:139`)**: During
+    cross-slice `pinned_host` `Snapshotter.load` resharding, a surviving worker
+    can abort with `Exit 134`
+    (`Attempting to decrease reference on a buffer with zero reference count`)
+    before `No active replicas found`. See [[elastic-reshard-pytree-mismatch]].
+
 -   **Action**:
+
     1.  **Identify Cascade Aborts**: If `CoordinationServiceAgent::SetError` is
         present, do NOT assume the check failure is the root cause.
     2.  **Look for Earliest Evictions/Failures**: Query GKE events for `Evicted`
@@ -54,7 +62,9 @@ interpretation and recommended actions for common exit codes.
     (`RESOURCE_EXHAUSTED`, `TpuOOM`), not by a kernel kill.
 -   **Action**:
     -   Check the container's terminated reason (`OOMKilled` vs `Error`) and
-        node events.
+        node events ([[tpu-coordinator-oom]], [[pathways-worker-host-oom]] for
+        worker cgroup OOMs during TFDS + colocated Python or Orbax
+        `/tmp/sidecar` double-copy).
     -   Investigate memory usage patterns.
     -   Apply known mitigations for memory leaks if applicable.
 
@@ -129,12 +139,25 @@ interpretation and recommended actions for common exit codes.
     3.  Refer to [[workload-startup-crash]] for details on typical startup error
         messages.
 
-### 0: Success (or Rare Hardware Issue)
+### 0: Success (or Silent Failure / False Pass)
 
--   **Meaning**: Normally indicates success. However, in extremely rare cases
-    (e.g., swapped PCIe cables), a failure might incorrectly report exit code 0.
--   **Action**: If behavior is illogical despite exit code 0, suspect rare
-    hardware issues and gather more data points.
+-   **Meaning**: Normally indicates success, but several failure modes mask
+    errors behind `EXIT_CODE=0`:
+
+    1.  **Zero-step Hugging Face 403 False Pass**: Test harness prints `[ OK ]`
+        and exits `0` after an `INFO`-level HTTP 403 from Hugging Face Xet CDN
+        (`us.gcp.cdn.hf.co`) prevents downloading the tokenizer/dataset.
+
+    2.  **Swallowed Non-Elastic `DATA_LOSS`**: Older MaxText `train.py` caught
+        `DATA_LOSS: Detected dead by scheduler`
+        (`Training stopped: next(self.data_iterator) failed`) and exited `0`,
+        causing JobSet to mark the workload `Completed` instead of restarting
+        (fixed in MaxText `7dccd435` / `195fb73c`).
+
+    3.  **Rare hardware anomalies** (e.g., swapped PCIe cables).
+-   **Action**: Always verify step progress (`completed step:`) in addition to
+    `EXIT_CODE=0`, and check for `INFO`-level download or `DATA_LOSS` errors
+    before treating exit `0` as healthy.
 
 ## Connections
 

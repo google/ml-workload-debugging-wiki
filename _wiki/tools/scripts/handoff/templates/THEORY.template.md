@@ -1,3 +1,4 @@
+
 <!-- mdformat global-off -->
 # Customer Hypothesis {{HYPOTHESIS_ID}}: {{WORKLOAD_NAME}}
 

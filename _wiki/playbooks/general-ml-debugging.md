@@ -7,6 +7,7 @@ created: 2026-05-13
 updated: 2026-10-20
 ---
 
+
 ## Overview
 
 Router for triaging large TPU workload failures (up to 50k+ chips), from the
@@ -47,9 +48,9 @@ application down to hardware. Stack model: [[layered-debugging-framework]].
 ## Mitigation
 
 For hardware: [[mitigate-tpu-hardware-fault]] or [[mitigate-and-escalate]]. Find
-the node pool from the GKE instance name, taint per [[node-isolation-methodology]],
-and file a support case/bug with logs, GKE instance name, error, host name, and
-repeated failures on the same hardware.
+the node pool from the GKE instance name, taint per
+[[node-isolation-methodology]], and file a support case/bug with logs, GKE
+instance name, error, host name, and repeated failures on the same hardware.
 
 ## Connections
 

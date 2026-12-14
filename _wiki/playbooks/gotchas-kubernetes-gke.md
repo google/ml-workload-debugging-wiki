@@ -6,7 +6,7 @@ tags:
 - tpu
 - training
 created: 2026-06-13
-updated: 2026-10-03
+updated: 2026-11-03
 ---
 
 
@@ -111,11 +111,40 @@ unreachable, VM recreated). For TPU pods stuck Terminating on Ready nodes
 (`FailedKillPod`, KillContainer `DeadlineExceeded`), escalate with
 `--grace-period=1`, then reset the VM.
 
+### 12. Single-Node ~11s anetd NotReady Blip Evicts Whole Multi-Cube Slice After 5s (GKE 1.35 Dynamic Slicing)
+
+On GKE `1.35` clusters using TPU7x dynamic slicing (`slice-scheduler` with
+`--enable-taint-filtering`), startup label churn (`evictability-monitor` setting
+`UninterruptiblePodPresent=True` and `node-lifecycle-controller` patching
+`cloud.google.com/gke-upgrade-excluded=true` within `2-7s` of slice startup)
+triggers `cilium-agent` (`kube-system/anetd-*`) to update its `CiliumNode` CR
+(`updateCiliumNodeResource`). In GKE `1.35`, `updateCiliumNodeResource` only
+retries `409 Conflict` and calls
+`logging.Fatal("Unable to update CiliumNode resource")` on any transient
+`kube-apiserver` timeout/error. While `kubelet` restarts `cilium-agent` in-place
+(~11–14s), `/var/run/cilium/cilium.sock` is unavailable (`DaemonHealthzFailed`),
+causing `kubelet` to actively post `Ready=False` (`KubeletNotReady`) for **11s**
+and `node-lifecycle-controller` to apply
+`node.kubernetes.io/not-ready:NoExecute` in `~3.5s` (`0s` grace period for
+explicit `Ready=False`). `slice-scheduler` unions the leaf taint up to the root
+`4x4x4` cube partition, waits only `--reschedule-unhealthy-delay` (`5s` default,
+ignoring the pods' `300s` `NoExecute` `tolerationSeconds`), and irreversibly
+stamps `cloud.google.com/evict-pods: "true"` to drain the entire multi-cube
+slice — while logging only the cube `partitionTree` name without the offending
+`nodeName`. Do **not** isolate or R&R the node (hardware and VM are healthy);
+upgrade to GKE `1.36.0-gke.4447000+` / `1.36.2+` or `1.37` (which include
+`cilium/cilium#44526` 10x retry) and increase `--reschedule-unhealthy-delay` to
+`>= 60s`. See [[slice-scheduler-noexecute-transient-blip-eviction]].
+
 ## Connections
 
 -   **Playbooks**:
 
     -   [[debugging-gotchas]]
+
+-   **Symptoms**:
+
+    -   [[slice-scheduler-noexecute-transient-blip-eviction]]
 
 -   **Concepts**:
 

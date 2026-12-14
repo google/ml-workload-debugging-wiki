@@ -32,7 +32,7 @@ coordinate, TensorCore/SparseCore ID, and the culprit HLO instruction.
 When repeated HLO execution yields different output bit patterns:
 
 ```
-[XLA_SDC_CHECKER] chip [3x3x1_TC0] host [node-15] ::> OUTPUT data checksum does not match :: fusion.435, HLO ::
+[XLA_SDC_CHECKER] chip [3x3x1_TC0] host [rs/15] ::> OUTPUT data checksum does not match :: fusion.435, HLO ::
 ```
 
 Or when on-device halt is triggered:
@@ -43,7 +43,7 @@ Node 0 halted unexpectedly at tag:pc TensorCoreSequencer:7:0x27d4 (from TensorCo
 
 Key signature fields:
 
--   `host [node-15]`: Physical machine host identifier within the slice.
+-   `host [rs/15]`: Physical machine host identifier within the slice.
 -   `OUTPUT data checksum does not match`: The authoritative SDC event
     fingerprint.
 -   `fusion.435`: The specific HLO instruction or fusion where the checksum

@@ -5,10 +5,11 @@
   "internal_only": false,
   "tags": [
     "tpu",
+    "pathways",
     "training"
   ],
   "created": "2026-07-30",
-  "updated": "2026-10-15",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],

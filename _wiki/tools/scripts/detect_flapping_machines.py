@@ -66,9 +66,7 @@ def _load_mapping(
         multi_host_ids.add(inst_id)
 
   for inst_id, rows in mapping.items():
-    machines = {
-        row.get("host_id") for row in rows if row.get("host_id")
-    }
+    machines = {row.get("host_id") for row in rows if row.get("host_id")}
     if len(machines) > 1:
       notes.append(
           f"instance_id {inst_id} maps to multiple cluster machines "
@@ -82,7 +80,7 @@ def _load_mapping(
   return mapping
 
 
-def _resolve_host_machine(
+def _resolve_host_id(
     inst_id: str,
     event_dt: datetime.datetime,
     mapping: dict[str, list[dict[str, Any]]],
@@ -238,7 +236,7 @@ def detect_flapping_machines(
       })
       continue
 
-    host_id = _resolve_host_machine(inst_id, dt, mapping)
+    host_id = _resolve_host_id(inst_id, dt, mapping)
     if host_id is None:
       unmapped_ids.add(inst_id)
     key = host_id if host_id else f"instance:{inst_id}"

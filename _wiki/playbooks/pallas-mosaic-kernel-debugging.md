@@ -3,9 +3,9 @@ title: "Pallas and Mosaic Kernel Debugging Playbook"
 description: "Architecture, compilation pipeline, custom kernel design patterns, and debugging practices for JAX Pallas and Mosaic IR on TensorCore and SparseCore."
 type: playbook
 internal_only: false
-tags: [tpu, analysis, triage, methodology]
+tags: [tpu, pathways, analysis, triage, methodology]
 created: 2026-09-28
-updated: 2026-09-28
+updated: 2026-11-11
 ---
 
 
@@ -274,6 +274,23 @@ When an out-of-bounds dynamic slice or load occurs, the check halts device
 execution immediately and reports the failing coordinate and allocation bounds,
 preventing silent memory stomps.
 
+### 3. Pathways Mosaic Module Deserialization Version Mismatch
+
+In Pathways single-controller runs, if the JAX client container version is newer
+than or incompatible with the `pathways-proxy` / `pathways-worker` server image,
+Mosaic kernel lowering fails with:
+
+```text
+ValueError: Failed to deserialize the Mosaic module: INTERNAL: Unsupported version: expected <= 7 but got 8
+```
+
+Compare the client's `jax`, `jaxlib`, and `pathwaysutils` versions
+(`pip show jax jaxlib pathwaysutils`) against the Pathways server and proxy
+container image tags (`jax-0.x.y`) and the `Build label` logged at startup by
+`pathways-rm`, `pathways-proxy`, and `pathways-worker`, and align both sides to
+the same JAX release (see [[pathways-debugging-principles]] and
+[[proxy-connection-failed]]).
+
 ## Mitigations, Workarounds & Best Practices
 
 ### 1. Scratchpad Allocation and VMEM Sizing
@@ -316,8 +333,10 @@ When a Pallas kernel produces unexpected numerical output or fails to compile:
     -   [[on-device-debugging-triage]]
     -   [[data-non-determinism-triage]]
     -   [[numerics-error-triage]]
+    -   [[pathways-debugging-principles]]
     -   [[debugging-mindset]]
 -   **Symptoms**:
+    -   [[proxy-connection-failed]]
     -   [[sdc-checksum-mismatch]]
     -   [[wait-timeout-on-sflag]]
     -   [[hbm-oom]]

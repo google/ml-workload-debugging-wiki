@@ -9,7 +9,7 @@ tags:
 - triage
 - analysis
 created: 2026-09-02
-updated: 2026-10-15
+updated: 2026-11-11
 ---
 
 
@@ -28,10 +28,10 @@ elastic runs:
 
 | Error                                                                | Mechanism                            | Incident                    |
 | :------------------------------------------------------------------- | :----------------------------------- | :-------------------------- |
-| `jax._src.sharding.IndivisibleError: Sharding NamedSharding(mesh=Mesh(... 'data'\ implies that array axis 0 is partitioned 6144 times, but the dimension size is 8192` | `pathways-head` forms a 3, ... 'fsdp'\ 1\text{k} = 6,144$ TPU devices while 1 of 4 slices is unready/unplaced) whose combined `('data', 'fsdp')` tiling factor ($3 \times 2048 = 6,144$) does not evenly divide model tensor dimension $8,192$. | `example-elastic-4x1k` 2048 ...)) |
-| `ValueError: Mismatch details (1 found): pytree structure error ... in_shardings[0]['model']['decoder']['layers']['self_attention'] ... symmetric difference on key sets is rngs` | During post-disruption elastic restore (e.g. after `In-memory snapshot recovery failed (No active replicas found.). Falling back to persistent checkpoint.` in `train.py\ state PyTree (`5 child keys\ attention_op key out query value`) disagrees with `pjit in_shardings` (`6 child keys\ | `example-elastic-2x64` ( ), `example-elastic-4x1k` Attempts 3 & 4 recover()`) the restored ... rngs`). |
+| `jax._src.sharding.IndivisibleError: Sharding NamedSharding(mesh=Mesh(... 'data': 3, ... 'fsdp': 2048 ...)) implies that array axis 0 is partitioned 6144 times, but the dimension size is 8192` | `pathways-head` forms a non-power-of-2 mesh (e.g., $3 \times 1\text{k} = 6,144$ TPU devices while 1 of 4 slices is unready/unplaced) whose combined `('data', 'fsdp')` tiling factor ($3 \times 2048 = 6,144$) does not evenly divide model tensor dimension $8,192$. | `example-elastic-4x1k` Attempts 1 & 2 |
+| `ValueError: Mismatch details (1 found): pytree structure error ... in_shardings[0]['model']['decoder']['layers']['self_attention'] ... symmetric difference on key sets is rngs` | During post-disruption elastic restore (e.g. after `In-memory snapshot recovery failed (No active replicas found.). Falling back to persistent checkpoint.` in `train.py:recover()`) the restored state PyTree (`5 child keys: attention_op key out query value`) disagrees with `pjit in_shardings` (`6 child keys: ... rngs`). | `example-elastic-2x64` ( ), `example-elastic-4x1k` Attempts 3 & 4 |
 | `ValueError: One of pjit outputs ...` | Output sharding mismatch on re-trace after slice drop. | `example-workload-2x7k` attempt 53 |
-| `FileNotFoundError: The specified path: gs\ was not found.` | During in-memory snapshot scale-down //<bucket>/.../checkpoints/<step>/iter/process_<idx>-of-<N>.json (`elastic_backup_kind=snapshot`, `elastic_snapshot_interval=10` < `checkpoint_period=50`), `train.py\ weights from in-memory snapshot at step `31`/`81` but unconditionally calls `new_data_iter.restore_state(step)`, querying GCS for a persistent iterator checkpoint that only exists at multiples of `checkpoint_period`. | `example-snapshot-workload` recovery recover()` restores |
+| `FileNotFoundError: The specified path: gs://<bucket>/.../checkpoints/<step>/iter/process_<idx>-of-<N>.json was not found.` | During in-memory snapshot scale-down recovery (`elastic_backup_kind=snapshot`, `elastic_snapshot_interval=10` < `checkpoint_period=50`), `train.py:recover()` restores weights from in-memory snapshot at step `31`/`81` but unconditionally calls `new_data_iter.restore_state(step)`, querying GCS for a persistent iterator checkpoint that only exists at multiples of `checkpoint_period`. | `example-snapshot-workload` Attempts 0 & 1 |
 
 All members surface during elastic startup, scale-down, or restore, and leave
 the underlying slice disruption survivable — the run dies on the software
@@ -172,6 +172,21 @@ FileNotFoundError: The specified path gs://<bucket>/pathways_2_slice_v6e-8_llama
     CPU head pod (`jax-tpu`) or Colocated Python sidecar, and upstream index-0
     `SIGILL (si_code=0)` kills must be checked for role-vs-host confound per
     [[sigill-worker-kill]] and [[node-isolation-methodology]].
+
+### 4. Surviving Worker `SIGABRT` (Exit `134`) During Cross-Slice `pinned_host` `Snapshotter.load` Resharding
+
+During cross-slice `pinned_host` `Snapshotter.load` resharding, a surviving
+worker can abort with `SIGABRT` (`EXIT_CODE=134`) before surfacing
+`No active replicas found`:
+
+```text
+F pjrt_c_api_status_utils.cc:139] Unexpected error status Attempting to decrease reference on a buffer with zero reference count
+```
+
+-   **Workaround Flag**: Set
+    `temporary_flag_for_debugging_get_scoped_pinned_host_buffer_view_use_external_reference=false`.
+-   **Fix**: Upgrade to `cloud_pathways.runtime_20261026_0_RC00` (or an Orbax
+    release with the `pinned_host` reference-count fix).
 
 ## Connections
 

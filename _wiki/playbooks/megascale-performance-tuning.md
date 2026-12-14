@@ -1,11 +1,11 @@
 ---
 title: Megascale Performance Tuning and MapDMA Buffer Triage
-description: Playbook for diagnosing Megascale performance degradation, steady-state MapDMA buffer shortages, network transfer latency vs compute latency, and RPC latency timelines using XProf.
+description: Playbook for diagnosing Megascale performance degradation, steady-state MapDMA buffer shortages, BlockAllocator slab exhaustion, network transfer latency vs compute latency, and RPC latency timelines using XProf and Cloud Logging.
 type: playbook
 internal_only: false
 tags: [tpu, training, hangs, networking, mxla]
 created: 2026-09-28
-updated: 2026-09-28
+updated: 2026-11-03
 ---
 
 
@@ -17,9 +17,12 @@ In large-scale TPU training using [[megascale]] for collective communication,
 performance degradation typically presents in one of three patterns:
 
 1.  **Step-dependent slowness**: Sharp or gradual slowdown after a specific
-    number of steps or restart attempts.
+    number of steps or restart attempts (especially after restoring a large
+    checkpoint).
+
 2.  **Consistent slowness**: Throughput is uniformly degraded compared to an
     established baseline.
+
 3.  **Periodic slowness**: Recurring latency spikes occurring at regular
     intervals (e.g. coinciding with logging, checkpointing, or barrier
     synchronization).
@@ -28,8 +31,9 @@ When investigating slowness, first eliminate basic causes by checking compute
 latencies on CPU, PCIe host-to-device transfers, and network slowness via logs.
 If the collective end-to-end latency is larger than expected while individual
 compute kernels appear normal, the bottleneck is typically host resource
-contention or network communication stalls. XProf profiling is the definitive
-tool to isolate the root cause.
+contention, pre-mapped DMA buffer exhaustion, or network communication stalls.
+XProf profiling and Cloud Logging allocator diagnostics are the definitive tools
+to isolate the root cause.
 
 ## Diagnostic Steps
 
@@ -55,21 +59,28 @@ xprof --logdir=/tmp/xprof/ --port=6006
 
 Navigate to `http://localhost:6006` and open the **Trace Viewer** tool.
 
-### 2. Check for Shortage of Mapped DMA Buffers
+### 2. Check for Shortage of Mapped DMA Buffers & `BlockAllocator` Exhaustion
 
 The Megascale XLA runtime registers host memory buffers before they can be used
 for DMA transfers to and from the TPU devices. This registration is intended to
 occur **once**, early during process initialization.
 
--   In the XProf Trace Viewer, zoom into the timeline during **steady-state**
-    execution (after the first few steps).
--   Search for the worker timeline and look for `MapDmaBuffer` calls.
--   *Tip*: Search for the exact worker hostname or filter specifically by the
-    string `MapDmaBuffer`.
--   **Diagnosis**: Seeing `MapDmaBuffer` calls during steady-state execution
-    confirms a buffer shortage. The runtime is forced to allocate and register
-    host memory dynamically on the fly, introducing synchronous pipeline
-    bubbles.
+-   **XProf Trace Viewer Check**: Zoom into the timeline during **steady-state**
+    execution (after the first few steps) and search for `MapDmaBuffer` calls on
+    worker timelines. Seeing `MapDmaBuffer` calls during steady-state execution
+    confirms a buffer shortage: the runtime is forced to allocate and register
+    host memory dynamically on the fly via `FallbackAllocator`, introducing
+    synchronous page-pinning delays and pipeline bubbles.
+
+-   **Cloud Logging `BlockAllocator` Signature**: Query worker container logs
+    (especially **Worker 0-0**) via [[query-workload-logs]] for
+    `Allocator failed to allocate`:
+
+    ```text
+    ERROR Allocator failed to allocate: 1572864 bytes Allocator Stats. Total: 68719476736 Free: 0 Peak: 0
+    Outstanding :: 2097152: 3505 16384: 614 262144: 354 524288: 472 131072: 564 1048576: 15 ...
+    Free :: 14680064: 2669 7340032: 1890 3145728: 624 9437184: 210 5242880: 342 2097152: 0 1048576: 1003 ...
+    ```
 
 ### 3. Check for Memory Copies during Network Transfers
 
@@ -80,9 +91,10 @@ buffer capacity is insufficient:
     Viewer.
 -   Look for unexpected memory copy operations (`memcpy` / buffer copy events)
     accompanying communication operations.
+
 -   **Diagnosis**: The presence of memory copies in the communication transport
     indicates that data could not be placed directly into premapped DMA memory,
-    degrading throughput.
+    degrading throughput and inflating `device_to_host_transfer_latencies`.
 
 ### 4. Network and Collective Slack Analysis
 
@@ -95,20 +107,25 @@ trace:
     potential network slowdowns or host slowness, and inspect transfer sizes to
     verify whether the workload uses a smaller number of larger transfers rather
     than a high volume of small transfers.
+
 -   **Pending / Bursty Collectives**: Determine whether the workload produces
     bursty collectives or constantly maintains a large queue of pending
     collectives.
+
 -   **Hardware Isolation via `{source, destination}` Pairs**: Examine
     `{source, destination}` worker pairs to identify possible bad network
     hardware on individual hosts.
+
 -   **Small Collective Slack**: Inspect `recv-done` op traces. If `recv-done`
     ops exhibit long durations, or if collectives show zero or near-zero
     [slack time](https://cloud.google.com/tpu/docs/troubleshooting/troubleshoot-multislice#slack_time),
     the workload fails to overlap computation with communication.
+
 -   **Bandwidth Demand**: Use the Network Analysis Colab to generate a network
     throughput timeline. If throughput exhibits consistently high usage
     throughout the step or specific regions with large spikes, the model is
     bandwidth-bound in those regions of the step function.
+
 -   **RPC Latency Timeline**: If network bandwidth is not saturated but step
     time remains slow, use
     [Network Analysis](https://openxla.org/xla/megascale/debugging_workflow#network_analysis)
@@ -119,30 +136,46 @@ trace:
 
 ## Mitigations & Resolutions
 
-### 1. Increase Premapped DMA Memory Region
+### 1. Increase Premapped DMA Memory Region (Sizing Rule of Thumb)
 
-If steady-state `MapDmaBuffer` calls or communication transport memory copies
-are detected in XProf:
+If steady-state `MapDmaBuffer` calls, communication transport memory copies, or
+`Allocator failed to allocate` log errors are detected:
 
--   Increase the size of the premapped DMA memory region by raising the value of
-    `--megascale_grpc_premap_memory_bytes`:
+-   **Sizing Rule of Thumb**: Because checkpoint restore broadcasts and
+    steady-state training collectives use different slab size classes, size
+    `--megascale_grpc_premap_memory_bytes` (along with
+    `TPU_PREMAPPED_BUFFER_SIZE` and
+    `TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES`) to exceed
+    **`per-host checkpoint size + gradient size`**, or use **`2x` the per-host
+    checkpoint size** as a safe default (e.g., increasing from `32 GiB` /
+    `64 GiB` to `80 GiB` or **`128 GiB` / `137438953472` bytes** for a `~38 GiB`
+    per-host checkpoint on large multi-slice TPU7x workloads):
 
     ```bash
-    --megascale_grpc_premap_memory_bytes=<larger_byte_size>
+    export TPU_PREMAPPED_BUFFER_SIZE=137438953472
+    export TPU_PREMAPPED_BUFFER_TRANSFER_THRESHOLD_BYTES=137438953472
+    # Pass via XLA flags / LIBTPU_INIT_ARGS:
+    --megascale_grpc_premap_memory_bytes=137438953472
     ```
--   Restart the training job and capture a verification trace to confirm that
-    `MapDmaBuffer` calls and transport memory copies no longer appear during
-    steady-state steps.
+-   **In-Place Pod Restart Verification**: Restarting the workload pods in-place
+    (without swapping cubes or recreating VMs) clears fragmented allocator state
+    and verifies whether the slowdown was runtime buffer exhaustion rather than
+    bad hardware. Capture a verification trace after raising the buffer size to
+    confirm `MapDmaBuffer` calls and `Allocator failed to allocate` errors no
+    longer appear during steady-state steps.
 
 ### 2. Mitigate Low Collective Slack & Bandwidth Saturation
 
 -   **Check Collective Slack**: Models with many collectives exhibiting low
     slack will experience bandwidth-bound regions.
+
 -   **Batch Size per Replica**: In data-parallel configurations, confirm that
     each local replica has a sufficient batch size to sustain compute execution
     while background communication transfers complete.
+
 -   **Model Structure & Sharding**: Examine model structure and data sharding to
     increase computation/communication overlap.
+
 -   **Confirm Network Settings**: Verify that container and host network
     settings are optimized.
 
@@ -171,10 +204,9 @@ container and host TCP settings.
     -   [[megascale]]
     -   [[goodput]]
 -   **Entities**:
-
     -   [[cloud-tpu]]
     -   [[libtpu]]
-
+-   **Tools**:
     -   [[xprof]]
-
+    -   [[orbax]]
     -   [[cloud-logging]]

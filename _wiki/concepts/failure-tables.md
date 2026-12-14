@@ -7,7 +7,6 @@ created: 2026-05-14
 updated: 2026-10-15
 ---
 
-
 ## Overview
 
 A failure table has one row per interruption or restart of a workload, so that

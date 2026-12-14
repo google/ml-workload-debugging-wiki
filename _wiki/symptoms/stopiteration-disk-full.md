@@ -7,7 +7,6 @@ created: 2026-06-16
 updated: 2026-06-16
 ---
 
-
 ## Description
 
 A false "Data Exhaustion" or "Training Complete" scenario occurs when one or

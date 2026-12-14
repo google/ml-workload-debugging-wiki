@@ -21,7 +21,7 @@ updated: 2026-10-13
 ## Overview
 
 Inter-Chip Interconnect (ICI) links connect Cloud TPU chips directly within
-cubes and across Superpod topologies (including across Optical Circuit Switches,
+cubes and across superpod topologies (including across Optical Circuit Switches,
 OCS) to execute low-latency collective operations (e.g., `AllReduce`,
 `ReduceScatter`, `AllGather`). When an ICI link or OCS path experiences hardware
 degradation, packet loss, or high latency without failing outright, it acts as

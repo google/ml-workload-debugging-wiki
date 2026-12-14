@@ -7,6 +7,7 @@ created: 2026-05-13
 updated: 2026-10-03
 ---
 
+
 ## Overview
 
 TPU hardware faults usually surface as software symptoms (hangs, timeouts, slice
@@ -22,8 +23,8 @@ before a host isolation/replacement request.
     `LIBTPU_INIT_ARGS='--xla_tpu_iova_dma_chunk_size_bytes=104857'` (smaller
     IOVA DMA chunks).
 -   **OCS optical link:** `DEADLINE_EXCEEDED` on cross-cube traffic, degraded
-    Superpod. See [[ocs-errors]], [[ici-errors]].
--   **SparseCore stall:** one straggler causes an MXLA stall; RapidEye reports
+    superpod. See [[ocs-errors]], [[ici-errors]].
+-   **SparseCore stall:** one straggler causes an MXLA stall; Rapideye reports
     SparseCore stragglers. See [[sparsecore]].
 -   **Transient slow chip:** step time degrades and recovers after a machine
     restart.
@@ -34,9 +35,7 @@ temperature metrics on the dashboards if step time drifts.
 ## Connections
 
 -   **Symptoms**:
-
     -   [[deadline-exceeded]]
-
 -   **Concepts**:
 
     -   [[ecc-errors]]

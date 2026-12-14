@@ -2,10 +2,11 @@
 title: Incomplete Checkpoint Blocks Restore
 type: symptom
 internal_only: false
-tags: [tpu, training, triage]
+tags: [tpu, pathways, training, triage]
 created: 2026-09-02
-updated: 2026-09-02
+updated: 2026-11-11
 ---
+
 
 # Incomplete Checkpoint Blocks Restore
 
@@ -76,6 +77,23 @@ with **no** matching completion line for that step:
     [[sigill-worker-kill]].
 -   Interim mitigation: delete or quarantine the partial step directory so the
     next restart selects the last good step.
+-   **Silent 1–2+ hour hang on
+    `Specified 'force': removing existing directory.`:** If a partial prior
+    checkpoint directory exists and Orbax logs
+    `Specified 'force': removing existing directory.`, Orbax executes a
+    synchronous sequential `rmtree` over a flat-namespace (non-HNS) GCS bucket,
+    stalling training silently for 1–2+ hours. Mitigate with `gsutil -m rm -rf`
+    on the incomplete checkpoint dir before restart, enable Hierarchical
+    Namespace (HNS) on the GCS bucket, or upgrade Orbax past the
+    rename-instead-of-delete and HNS auto-detect fixes.
+
+-   **Reused `run_name` / shared GCS output path auto-resuming past final
+    step:** Reusing `run_name` or a shared GCS checkpoint path auto-resumes an
+    older checkpoint already past the configured final step, raising
+    `ValueError: Profiling requested but initial profiling step set past
+    training final step`. Use a unique UUID suffix on `run_name` or clean the
+    GCS output path before launching.
+
 -   For genuine corruption (as opposed to truncation), see
     [[check-checkpoint-corruption]] and [[configure-orbax-checkpointing]].
 

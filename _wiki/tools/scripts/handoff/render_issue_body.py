@@ -195,7 +195,7 @@ def render_issue_body(
     human_operator: str | None = None,
     bucket: str | None = None,
 ) -> str:
-  """Renders the full partner issue body from findings."""
+  """Renders the full partner issue tracker issue body from findings."""
   target_bucket = fio.gcs_bucket(findings, bucket)
 
   human = human_operator or fio.get_raw(
@@ -348,7 +348,7 @@ def print_readiness_scorecard(
 
 
 def main() -> None:
-  """CLI entry point for rendering partner issue body."""
+  """CLI entry point for rendering partner issue tracker issue body."""
   parser = argparse.ArgumentParser(description="Render partner issue body")
   parser.add_argument(
       "--findings", required=True, help="Path to troubleshoot_findings.json"

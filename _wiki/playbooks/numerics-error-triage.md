@@ -249,7 +249,7 @@ numerical drift or NaNs, test the following diagnostic and isolation flags:
     -   `--xla_msa_enable=false`: Disables Memory Space Assignment (MSA)
         specific optimizations.
     -   `--xla_tpu_scoped_vmem_limit_kib`: Limits VMEM available for scoped
-        allocations (default is 16 MiB on v4, v5e, v5p; 32 MiB on
+        allocations (default is 16 MiB on v4, v4lite, v5, v5lite; 32 MiB on
         v6e+).
 -   **Fusion & BF16 Lowering Flags**:
     -   `--xla_tpu_dot_dot_fusion`: Controls `Dot(Dot)` fusions.

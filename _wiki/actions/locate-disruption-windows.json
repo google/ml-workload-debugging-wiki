@@ -1,22 +1,23 @@
 {
   "title": "Locate Disruption Windows",
   "type": "action",
-  "description": "Reads a workload's JobSet/Job Kubernetes events (BackoffLimitExceeded, RestartJobSetFailurePolicyAction, SliceDeleted, suspend/resume) to find every restart and the final teardown, and emits padded, merged time windows. These events are small and cheap to query, so the windows let expensive container-log queries (node resolution, culprit extraction) be confined to where the disruptions happened. Does not replace the full-window crash sweep: a disruption the workload recovered from without a JobSet restart leaves no event here.",
+  "description": "Reads a workload's JobSet, LeaderWorkerSet, StatefulSet, Pod, or Job Kubernetes events (BackoffLimitExceeded, RestartJobSetFailurePolicyAction, Recreating, DeletingPods, BackOff, Evicted, SliceDeleted, Killing, suspend/resume, Kueue QuotaReserved/Evicted/Preempted) and optional `jobset-system`/`lws-system`/`kueue-system` controller logs to find every restart, webhook/name-length validation failure, and final teardown, emitting padded, merged time windows. When zero disruption windows are found, emits a warning rather than proving health. Does not replace the full-window crash sweep: in-place hangs and silent step stalls leave no controller restart event.",
   "internal_only": false,
   "tags": [
     "triage",
+    "pathways",
     "analysis"
   ],
   "sources": [
     "playbooks/workload-disruption-orchestration.md"
   ],
   "created": "2026-10-01",
-  "updated": "2026-10-01",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],
   "execution_mode": "command",
-  "instruction": "python3 tools/scripts/locate_disruption_windows.py --workload_name=${workload_name} --project_id=${project_id} --start=${start} --end=${end} --namespace=${namespace} --padding_minutes=${padding_minutes} --output_file=${output_file} --limit=${limit}",
+  "instruction": "python3 tools/scripts/locate_disruption_windows.py --workload_name=${workload_name} --project_id=${project_id} --start=${start} --end=${end} --namespace=${namespace} --cluster_name=${cluster_name} --include_controller_logs=${include_controller_logs} --max_workers=${max_concurrent_workers} --padding_minutes=${padding_minutes} --output_file=${output_file} --limit=${limit}",
   "summary_fields": [
     "status",
     "total_events",
@@ -29,7 +30,7 @@
   "parameters": {
     "workload_name": {
       "type": "string",
-      "description": "JobSet workload name."
+      "description": "JobSet or LeaderWorkerSet workload name (or `<kind>:<name>`)."
     },
     "project_id": {
       "type": "string",
@@ -46,7 +47,22 @@
     "namespace": {
       "type": "string",
       "default": "default",
-      "description": "Kubernetes namespace of the JobSet."
+      "description": "Kubernetes namespace of the workload."
+    },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name for controller log queries."
+    },
+    "include_controller_logs": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, concurrently queries `jobset-system`, `lws-system`, and `kueue-system` controller logs for webhook or Forever Suspended JobSet errors."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
     },
     "padding_minutes": {
       "type": "integer",

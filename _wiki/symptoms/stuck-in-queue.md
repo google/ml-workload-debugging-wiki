@@ -4,10 +4,12 @@ type: symptom
 internal_only: false
 tags:
 - tpu
+- pathways
 - training
 - scheduling
+- kueue
 created: 2026-06-16
-updated: 2026-06-16
+updated: 2026-11-11
 ---
 
 
@@ -58,7 +60,7 @@ The workload remains in `QuotaReserved` status but cannot be admitted because
 Kueue cannot satisfy the topology requirements.
 
 **Log/Status Message Signature:** `couldn't assign flavors to pod set slice-job:
-Flavor "<flavor-name>" supports only TopologyAwareScheduling` This indicates
+Flavor "338xtpu7x-128" supports only TopologyAwareScheduling` This indicates
 that the requested topology does not match the available physical node layout or
 that the flavor configuration is restricted.
 
@@ -125,6 +127,15 @@ blockage, or priority).
 
 6.  **Workload Not Admitted**: The GKE Warden topology error is a symptom of the
     job waiting for Kueue admission, not a configuration error.
+
+7.  **CPU/Memory Quota Held by Leaked Prior Failed Retries:** On Pathways jobs,
+    Kueue may report `couldn't assign flavors to pod set pathways-head:
+    insufficient unused quota for memory in flavor cpu-user, ... more needed`
+    because leaked workloads from prior failed retries are still holding
+    `cpu-user` quota. When live `kubectl` state no longer shows the earlier
+    retries, check historical Cloud Logging Kubernetes events and audit logs
+    (`logName:events`, `workloads`/`jobsets` audit logs) to attribute the quota
+    leak.
 
 ## Connections
 

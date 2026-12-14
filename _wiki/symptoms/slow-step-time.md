@@ -1,11 +1,11 @@
 ---
 title: Slow Step Time (Performance Degradation)
-description: "Workload executes training steps at an abnormally slow pace without crashing, often caused by stragglers, data loader bottlenecks, or degraded interconnect links."
+description: "Workload executes training steps at an abnormally slow pace without crashing, often caused by stragglers, data loader bottlenecks, MegaScale pre-mapped DMA buffer exhaustion, or degraded interconnect links."
 type: symptom
 internal_only: false
 tags: [tpu, training, hangs, metrics, monitoring, gke, mxla]
 created: 2026-06-13
-updated: 2026-10-09
+updated: 2026-11-03
 ---
 
 
@@ -23,7 +23,7 @@ On GKE clusters running version `1.36.0-gke.4447000` and later, **ML Diagnostics
 Workload Monitoring** ([[workload-monitoring]]) automatically tracks aggregated
 TPU duty cycle across the workload and triggers a **`PERFORMANCE_DEGRADATION`**
 monitored event when it detects a **15% drop in aggregated TPU duty cycle**
-(default threshold, evaluated after a **15-minute `duty cycle threshold`
+(default threshold, evaluated after a **15-minute `maxLongDutyCycleDuration`
 warmup gate** from the last notification time on each `RUNNING` transition,
 comparing backward-looking `[t-5m, t]` vs. `[t-15m, t]` windows).
 
@@ -69,13 +69,20 @@ comparing backward-looking `[t-5m, t]` vs. `[t-15m, t]` windows).
         [[libtpu-timing-outlier-analysis]] workflow, and
         [[analyze-libtpu-timing]].
 
-6.  **XProf Trace MapDMA Buffer Registrations**: In XProf Trace Viewer, inspect
-    the worker execution timeline during steady-state steps. Host memory
-    registrations (`MapDmaBuffer` calls) are expected only once early during
-    process startup. If `MapDmaBuffer` calls occur during steady-state
-    execution, it indicates a buffer pool shortage, causing on-the-fly dynamic
-    memory mapping and stalls. In addition, inspect Megascale "Communication
-    Transport" slices for fallback host-to-host memory copies.
+6.  **XProf Trace `MapDmaBuffer` Registrations & Cloud Logging `BlockAllocator`
+    Errors**: In XProf Trace Viewer, inspect the worker execution timeline
+    during steady-state steps. Host memory registrations (`MapDmaBuffer` calls)
+    are expected only once early during process startup; steady-state
+    `MapDmaBuffer` calls or fallback host-to-host memory copies in Megascale
+    "Communication Transport" slices confirm a pre-mapped DMA buffer shortage.
+    In Cloud Logging (via [[query-workload-logs]]), check **Worker 0-0** for
+    throttled (every 300s) `BlockAllocator` exhaustion errors:
+
+    ```text
+    ERROR Allocator failed to allocate: 1572864 bytes Allocator Stats. Total: 68719476736 Free: 0 Peak: 0
+    Outstanding :: 2097152: 3505 16384: 614 262144: 354 524288: 472 131072: 564 1048576: 15 ...
+    Free :: 14680064: 2669 7340032: 1890 3145728: 624 9437184: 210 5242880: 342 2097152: 0 1048576: 1003 ...
+    ```
 
 ### System Metrics (1-Minute Cloud Monitoring & 10-Second SDK)
 
@@ -135,10 +142,15 @@ default, or every 10 seconds when `log_system_metrics=true` is enabled in the
     -   **Async Checkpointing Analyzer**: Detects port-`9431` Prometheus
         asynchronous checkpointing contention or stalls.
 
-3.  **Host Skew (Expensive Evaluations)**: Running expensive evaluation,
-    validation, or metric-logging steps synchronously within the main training
-    loop (often on JAX Process 0 or a subset of workers) causes other workers to
-    wait at the barrier, stalling overall progress.
+3.  **Host Skew (Expensive Evaluations & GCS `429` Dataloader Stalls)**: Running
+    expensive evaluation, validation, or metric-logging steps synchronously
+    within the main training loop (often on JAX Process 0 or a subset of
+    workers) causes other workers to wait at the barrier, stalling overall
+    progress. Similarly, when high-QPS dataset reads trigger
+    [[gcs-429-503-data-loading]](`ReadObject: RESOURCE_EXHAUSTED` / HTTP 429 sunspot throttling),
+    individual worker pods block in `next(train_iterator)` for 5–20s before
+    enqueuing their next program, while on-chip TPU execution time remains
+    normal.
 
 4.  **Network Performance Issues**:
 
@@ -152,13 +164,23 @@ default, or every 10 seconds when `log_system_metrics=true` is enabled in the
 5.  **Checkpointing Bottlenecks**: High GCS latency during checkpoint saves, or
     slow deletions of older checkpoint folders in GCS blocking the next step.
 
-6.  **MapDMA Buffer Shortage and Registration Stalls**: In Megascale workloads,
-    host memory must be registered before being used for DMA transfers to/from
-    TPUs. If the pre-mapped memory pool (`--megascale_grpc_premap_memory_bytes`)
-    is exhausted, the Megascale XLA runtime dynamically invokes `MapDmaBuffer`
-    calls during steady-state execution. This introduces synchronous
-    registration delays and memory copies into what should be a zero-copy
-    transport path, causing step-time degradation.
+6.  **MapDMA Buffer Shortage & `BlockAllocator` Freelist Isolation**: In
+    [[megascale]] workloads, host memory must be registered in the pre-mapped
+    pool (`--megascale_grpc_premap_memory_bytes`) before DMA transfers. Because
+    `BlockAllocator` rounds requests `<= 1 MiB` to the next power of 2 and
+    `> 1 MiB` to the nearest `1 MiB` boundary with strictly segregated freelists
+    and no slab splitting or coalescing, large [[orbax]] checkpoint restore
+    broadcasts (`7 MiB`, `14 MiB`) strand the majority of linear space in large
+    freelists (`Free :: 14680064`, `Free :: 7340032`). When permanently held
+    `2 MiB` slabs (`Outstanding :: 2097152`) on Worker 0-0 exhaust the `2 MiB`
+    freelist (`Free :: 2097152: 0`) and linear bump-pointer space (`Free: 0`),
+    every steady-state `1.5 MiB` collective tensor spills into dynamic
+    `MapDmaBuffer` page pinning—causing 3.5x–6x step-time slowdowns (where
+    `tensorcore_utilization` drops sharply while `duty_cycle` stays at 99–100%)
+    even when ~90% of the pool sits idle in larger freelists. Setting
+    `--megascale_grpc_premap_memory_bytes` to
+    `> checkpoint_size + gradient_size` or **`2x` the per-host checkpoint size**
+    (e.g., `128 GiB` / `137438953472` bytes) resolves the shortage.
 
 ## Diagnosis Workflow
 
@@ -170,12 +192,15 @@ default, or every 10 seconds when `log_system_metrics=true` is enabled in the
     `.xplane.pb` XProf traces.
 
 2.  **Locate the Window**: Determine when the slowdown started and whether it is
-    associated with a specific restart attempt (e.g., beginning at attempt 92).
+    associated with a specific restart attempt or checkpoint restore (e.g.,
+    beginning immediately after restoring a checkpoint on restart).
 
 3.  **Analyze Machine Delta**: Compare the list of active physical hostnames
     from a "good" run (fast step time) against the "bad" run (slow step time).
     The delta (machines present only in the bad run) contains the suspect
-    degraded machine.
+    degraded machine. Conversely, if an in-place pod restart on the exact same
+    machines restores normal step time, rule out physical hardware faults and
+    focus on runtime/allocator state.
 
 4.  **Check for Host Skew**: Run [[libtpu-timing-outlier-analysis]] and
     [[analyze-libtpu-timing]] to inspect the distribution of step durations and
@@ -185,13 +210,14 @@ default, or every 10 seconds when `log_system_metrics=true` is enabled in the
     with checkpoint writes or evaluation intervals. Refer to
     [[gotchas-distributed-training]] for evaluation gotchas.
 
-6.  **Capture and Inspect XProf Traces**: Capture an XProf trace for the
-    degraded run using `jax.profiler.trace`. Open the Trace Viewer in XProf
-    (`http://localhost:6006`) and search for `MapDmaBuffer` calls on worker
-    timelines during steady-state. Inspect the Megascale "Communication
-    Transport" traces for unintended memory copies, verify collective slack
-    time, and tune `--megascale_grpc_premap_memory_bytes` following
-    [[megascale-performance-tuning]].
+6.  **Check `BlockAllocator` Logs & Inspect XProf Traces**: Query Worker 0-0
+    logs via [[query-workload-logs]] for `Allocator failed to allocate`
+    (`Free: 0`, `Free :: 2097152: 0`) and capture an XProf trace using
+    `jax.profiler.trace` to check for steady-state `MapDmaBuffer` calls and
+    "Communication Transport" memory copies. Tune
+    `--megascale_grpc_premap_memory_bytes` to
+    `> checkpoint_size + gradient_size` (**`2x` checkpoint size** safe default,
+    e.g. `128 GiB`) following [[megascale-performance-tuning]].
 
 ## Connections
 
@@ -200,24 +226,22 @@ default, or every 10 seconds when `log_system_metrics=true` is enabled in the
     -   [[libtpu-timing-outlier-analysis]]
 -   **Actions**:
     -   [[query-mldiagnostics-monitored-events]]
+    -   [[query-workload-logs]]
     -   [[analyze-libtpu-timing]]
 -   **Playbooks**:
-
     -   [[trace-program-execution-times]]
     -   [[gotchas-distributed-training]]
     -   [[megascale-performance-tuning]]
-
+-   **Symptoms**:
+    -   [[gcs-429-503-data-loading]]
 -   **Concepts**:
-
     -   [[workload-monitoring]]
+    -   [[megascale]]
     -   [[goodput]]
     -   [[ici-errors]]
-
 -   **Tools**:
-
     -   [[ml-diagnostics-cli]]
+    -   [[orbax]]
     -   [[xprof]]
-
 -   **Entities**:
-
     -   [[tensorcore]]

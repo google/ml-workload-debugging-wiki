@@ -460,8 +460,7 @@ def main() -> None:
   )
   print(f"[OK] Generated Level A Legacy Mirror: {infra_legacy_path}")
   print(
-      "[OK] Generated Level B Job Progression Failure Table:"
-      f" {job_latest_path}"
+      f"[OK] Generated Level B Job Progression Failure Table: {job_latest_path}"
   )
   print(f"[OK] Generated Level B Legacy Mirror: {job_legacy_path}")
   print("\n--- SUMMARY REPORT (summary_fields) ---")

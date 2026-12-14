@@ -42,9 +42,11 @@ ALLOWED_READ_SUBSTRINGS = (
 
 BAD_CMD_REGEX = re.compile(
     r"os\.walk\(['\"]/(?:usr|etc|var|opt|home)|"
-    r"find\s+/(?:usr|etc|var|opt|home)|grep\s+-r\s+/(?:usr|etc|var|opt|home)|"
-    r"ls\s+-[a-zA-Z]*r[a-zA-Z]*\s+/(?:usr|etc|var|opt|home)|"
-    r"os\.listdir\(['\"]/(?:usr|etc|var|opt|home)"
+    r"os\.listdir\(['\"]/(?:usr|etc|var|opt|home)|"
+    r"\bfind\s+(?:-\S+\s+)*/(?:usr|etc|var|opt|home)\b|"
+    r"\bgrep\s+(?:-\S+\s+)*/(?:usr|etc|var|opt|home)\b|"
+    r"\bls\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+/(?:usr|etc|var|opt|home)\b|"
+    r"\bls\s+(?:-\S+\s+)*/(?:etc|var|opt|home)\b"
 )
 
 PROTECTED_DIAGNOSTIC_SCRIPTS = (
@@ -252,6 +254,7 @@ def main():
       return
 
   print(json.dumps({"decision": "allow"}))
+
 
 if __name__ == "__main__":
   main()

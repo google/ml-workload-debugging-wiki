@@ -15,7 +15,6 @@ created: 2026-10-03
 updated: 2026-10-03
 ---
 
-
 # /bin/bash: argument list too long at 8k-chip scale
 
 ## Overview

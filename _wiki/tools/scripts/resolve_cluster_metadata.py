@@ -42,13 +42,13 @@ DEFAULT_CACHE_PATH = os.path.join(_DATA_DIR, "clusters_cache.json")
 def detect_generation(machine_type: str, cluster_name: str = "") -> str:
   """Infers TPU generation from machine type or cluster name."""
   combined = f"{machine_type} {cluster_name}".lower()
-  if "tpu7x" in combined or "tpu7x" in combined:
+  if "tpu7x" in combined or "ct7x" in combined:
     return "tpu7x"
   if "v6e" in combined or "ct6e" in combined:
     return "v6e"
   if "v5p" in combined or "ct5p" in combined:
     return "v5p"
-  if "v5e" in combined or "ct5e" in combined:
+  if "v5e" in combined or "ct5e" in combined or "v5lite" in combined:
     return "v5e"
   if "v4" in combined or "ct4" in combined:
     return "v4"

@@ -45,7 +45,7 @@ workloads.
 -   **Observability:** `observability`, `logging`, `monitoring`
 
 -   **Other:** `hangs`, `methodology`, `triage`, `metrics`, `goodput`,
-    `analysis`, `ironwood`, `scheduling`, `pathways`, `capacity`,
+    `analysis`, `ironwood`, `scheduling`, `gsc`, `pathways`, `capacity`,
     `datacenter`, `mxla`, `collective_communication`, `workflow`, `approval`
 
 ## Canonical Metadata Ordering
@@ -118,7 +118,7 @@ divides procedural knowledge into two categories:
 The wiki supports the following page types:
 
 -   **concept**: Explains a system component, architecture, or terminology
-   .
+    (e.g., Sps).
 -   **symptom**: Describes a failure mode, its log signatures, and how to verify
     it (e.g., [[megascale-hang]], [[sigill-worker-kill]]).
 -   **playbook**: Heuristic, narrative guide for troubleshooting (e.g.,

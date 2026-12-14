@@ -1,7 +1,7 @@
 {
   "title": "Query ICI Diagnostic Logs",
   "type": "action",
-  "description": "Query Cloud Logging for `XLA_SDC_CHECKER`, `ICI transfer wait`, and `Wait timeout on sflag` logs emitted by XLA ICI straggler instrumentation (`ici-sdc-test` configured with `xla_tpu_enable_sdc_checker=true`, `xla_tpu_sdc_check_repeat_count=0`, `xla_tpu_sdc_check_halt_on_detection=false`, `xla_tpu_ici_sdc_test_max_distance=1`, `xla_tpu_ici_sdc_test_pipeline_depth=13`, `xla_tpu_ici_sdc_test_buffer_size_chunks=256`, `xla_tpu_ici_sdc_test_packet_size_chunks=256`, `xla_tpu_ici_sdc_test_iterations=5000`, `xla_tpu_ici_sdc_test_run_on_program_start=true`, `xla_tpu_enable_log_recorder=true`, `xla_tpu_ici_sdc_test_sflag_wait_timeout_ms=5`, surfaced via XSC/LLO Logger callbacks or MXLA coordinator debug callbacks).",
+  "description": "Query Cloud Logging for `XLA_SDC_CHECKER`, `ICI transfer wait`, and `Wait timeout on sflag` logs emitted by XLA ICI straggler instrumentation (`ici-sdc-test` configured with `xla_tpu_enable_sdc_checker=true`, `xla_tpu_sdc_check_repeat_count=0`, `xla_tpu_sdc_check_halt_on_detection=false`, `xla_tpu_ici_sdc_test_max_distance=1`, `xla_tpu_ici_sdc_test_pipeline_depth=13`, `xla_tpu_ici_sdc_test_buffer_size_chunks=256`, `xla_tpu_ici_sdc_test_packet_size_chunks=256`, `xla_tpu_ici_sdc_test_iterations=5000`, `xla_tpu_ici_sdc_test_run_on_program_start=true`, `xla_tpu_enable_log_recorder=true`, `xla_tpu_ici_sdc_test_sflag_wait_timeout_ms=5`, surfaced via 1P C++ XSC/LLO Logger callbacks or 3P MXLA coordinator debug callbacks).",
   "internal_only": false,
   "tags": [
     "tpu",

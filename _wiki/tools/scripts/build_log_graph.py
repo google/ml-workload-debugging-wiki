@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a log graph using log-clustering pipeline's log graph building algorithm."""
+"""Builds a log graph using LogAI's log graph building algorithm."""
 
 import argparse
 import json

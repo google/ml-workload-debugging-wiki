@@ -8,6 +8,7 @@ created: 2026-07-23
 updated: 2026-10-03
 ---
 
+
 # MXLA Hardware Fault
 
 ## Symptom signature
@@ -25,7 +26,7 @@ updated: 2026-10-03
 
 1.  Find the slice that never reached the collective barrier, then the worker
     pod that stopped heartbeating.
-2.  Query Cloud Logging via [[trace-hbm-ecc-errors]]for that host.
+2.  Query Cloud Logging via [[trace-hbm-ecc-errors]] for that host.
 3.  Check whether HBM ECC or PCIe error counters incremented.
 
 ## Root Cause and Playbook

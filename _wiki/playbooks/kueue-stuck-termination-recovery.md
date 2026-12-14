@@ -8,7 +8,6 @@ created: 2026-07-27
 updated: 2026-10-03
 ---
 
-
 # Kueue Stuck Termination Recovery
 
 ## Overview

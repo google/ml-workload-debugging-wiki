@@ -7,17 +7,18 @@ created: 2026-07-05
 updated: 2026-07-05
 ---
 
+
 # Mask Segment Tool
 
 ## Overview
 
 The Mask Segment Tool is a utility designed to convert raw log strings into
 `MaskedSegment.MaskedString` equivalent format. It re-implements tokenization
-and masking logic from core log-clustering pipeline libraries (such as `log-clustering pipeline`,
+and masking logic from core LogAI libraries (such as `maskedsegment.go`,
 `tokenizer.go`, and `token.go`) to simulate how logs are processed and
 obfuscated for analysis. This tool is useful for verifying how specific log
 messages will be masked or for preparing data in a format compatible with
-log-clustering pipeline's downstream pipelines.
+LogAI's downstream pipelines.
 
 ## Location
 

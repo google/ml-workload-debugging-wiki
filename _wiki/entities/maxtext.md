@@ -9,7 +9,7 @@ tags:
 - tpu
 - pathways
 created: 2026-09-15
-updated: 2026-10-16
+updated: 2026-11-11
 ---
 
 
@@ -81,6 +81,27 @@ as hardware faults.
     restart. Reconcile active slices dynamically via `live_slice_indices()`
     querying `live_devices()`. See [[elastic-vs-permanent-failure]] and
     [[pathways-fault-tolerance]].
+-   **XLA `hlo_sharding_v3` `AssertionError: (1, 2)`**:
+    `maxtext/common/data_loader.py` (`load_next_batch_pre_sharding`) fails with
+    `AssertionError: (1, 2)` when `xla_enable_hlo_sharding_v3` is enabled; set
+    `XLA_FLAGS=--xla_enable_hlo_sharding_v3=false`. Ignore the downstream
+    profiler `stop_trace` cascade.
+-   **RL / vLLM Decode HBM OOM (`E0100: RuntimeBufferAllocationFailure`)**:
+    Mitigate KV cache + `RoutedMoE` router-replay + low TP HBM exhaustion with
+    `ici_tensor_parallelism=4` and `hbm_utilization_vllm=0.75`
+    (`MaxText PR #5202`). See [[hbm-oom]].
+-   **Swallowed non-elastic `DATA_LOSS` exiting `EXIT_CODE=0`**: Older
+    `train.py` caught `JaxRuntimeError`
+    (`DATA_LOSS: Detected dead by scheduler`) and exited `0`, marking the JobSet
+    `Completed` instead of restarting (fixed in `7dccd435` / `195fb73c`).
+-   **`RemoteIteratorWrapper.save_state` scalar error with elastic slices**:
+    `multihost_dataloading.py:226` raises
+    `ValueError: can only convert an array of size 1 to a Python scalar` when
+    `jax.local_devices()` includes inactive elastic slices (workaround:
+    `elastic_enabled=False` or disable `colocated_python_data_input`, or upgrade
+    past the fix).
+-   **`profiler_options` `TypeError`:** MaxText PR #3224+ requires
+    `pathwaysutils >= 0.1.4` (see [[jax-upgrade-import-error]]).
 
 ## Connections
 

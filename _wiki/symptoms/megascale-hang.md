@@ -9,7 +9,7 @@ tags:
 - timeout
 - hardware_fault
 created: 2026-06-08
-updated: 2026-10-16
+updated: 2026-11-11
 ---
 
 
@@ -216,13 +216,13 @@ distinct categories:
 For a complete step-by-step investigation protocol, follow the
 [[megascale-hang-triage]] playbook.
 
-### `ErrorAggregator` Priority Cascade
+### `MegascaleErrorAggregator::DetermineCauseAndHosts` Priority Cascade
 
-`ErrorAggregator`
+`MegascaleErrorAggregator::DetermineCauseAndHosts`
 (`megascale_error_aggregator.cc`) evaluates potential root causes in a
 deterministic 8-step priority cascade after building the topologically sorted
 launch history (`BuildLaunchInfos`) and consolidating in-flight collective
-action graphs (`Aggregator`):
+action graphs (`GraphConsolidater`):
 
 1.  **`LAUNCHES_ORDER_INCONSISTENT`**: `BuildLaunchInfos` detected a cycle in
     the topological sort of `launch_id`s across workers' `recent_completions`
@@ -234,7 +234,7 @@ action graphs (`Aggregator`):
 2.  **`NETWORKING_ISSUE`**: Cross-slice collective hang caused by a
     DCN/inter-host networking stall.
 
-    -   *Diagnosis*: `Aggregator::GetBottlenecks()` (`graph_utils.cc`)
+    -   *Diagnosis*: `GraphConsolidater::GetBottlenecks()` (`graph_utils.cc`)
         finds incomplete `MegaScaleAction` nodes (`device_to_host`,
         `host_to_device`, `network_send`, `network_receive`, `compute`) whose
         dependencies are all complete (`!node->action_complete &&
@@ -412,6 +412,27 @@ slice-loss event (such as an external user-space `SIGILL (si_code=0)` on Slice
     Colocated Python sidecars do not block on primary-host `array_metadatas/`
     directory creation during scale-up.
 
+-   **Worker `HANG_DETECTED` Not Propagated to RM / Head**: On affected Pathways
+    images, worker-side `Megascale hang detected` / `HANG_DETECTED` (~5 minutes
+    after the last `completed step`) is **not** propagated to `pathways-rm` or
+    `jax-tpu`, leaving the job silently wedged with zero RM or head errors.
+    Always inspect `pathways-worker` logs directly when head/RM logs are silent
+    (fixed in images >= `2026-02-18`).
+
+-   **SPS Re-Run `incarnation ID mismatch`**: When re-running a workload on an
+    existing SPS slice after killing a prior command, `pathways-worker`
+    Megascale can log `Dropped requests due to incarnation ID mismatch. Expect
+    '...' but got '...'`. Set
+    `LIBTPU_INIT_ARGS=--megascale_drop_incarnation_mismatch_requests=false` on
+    workers or upgrade to images >= `2026-10-03`.
+
+-   **Sidecar `RemoteIteratorWrapper.save_state` Crash**: In
+    `colocated-python-sidecar`, `multihost_dataloading.py:226` can raise
+    `ValueError: can only convert an array of size 1 to a Python scalar` when
+    `jax.local_devices()` includes inactive elastic slices, wedging workers in a
+    downstream Megascale hang. Work around with `elastic_enabled=False`, by
+    disabling `colocated_python_data_input`, or by upgrading past the fix.
+
 ## Verification and Corroboration
 
 Do not rely solely on the Program Counter (PC) value to diagnose a bad chip:
@@ -431,9 +452,9 @@ Do not rely solely on the Program Counter (PC) value to diagnose a bad chip:
 In live-debugging tests the usual resolution of a Megascale hang was to identify
 the culprit host from the digest and isolate it, then restart
 ([[node-isolation-methodology]]; GKE: `isolate-node-via-rr-label` via
-[[node-isolation-and-rr-api]]). Isolate only with the evidence bar above (same host
-or chip in 2+ incidents, or a hardware record on it); a different "bad" host on
-every restart points to software.
+[[node-isolation-and-rr-api]]). Isolate only with the evidence bar above (same
+host or chip in 2+ incidents, or a hardware record on it); a different "bad"
+host on every restart points to software.
 
 ## Not a Signature: `Packet spurious retx`
 

@@ -146,8 +146,8 @@ def package_artifacts(
     hlo_dir: Optional directory of raw HLO dumps to sanitize and stage.
     orbax_dir: Optional directory of Orbax checkpoint logs.
     bucket: Optional target GCS bucket override.
-    triage_json: Optional path to the /troubleshoot triage JSON; discovered
-      from the workload name when omitted.
+    triage_json: Optional path to the /troubleshoot triage JSON; discovered from
+      the workload name when omitted.
     workload: Optional workload name overriding identity.workload.
     upload: Whether to upload staged files to GCS.
     dry_run: When uploading, only record the gcloud commands.

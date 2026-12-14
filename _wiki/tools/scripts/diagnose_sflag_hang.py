@@ -2,8 +2,8 @@
 """Diagnose MegaScale / MXLA sflag and collective hangs in TPU workloads.
 
 Queries Cloud Logging in chronological ascending order (--order=ASC) with an
-explicit --freshness window, mirroring the multi-tier hang attribution
-heuristics of Megascale error aggregation (GetBottlenecks / GetErrorDigest):
+explicit --freshness window, using multi-tier hang attribution heuristics
+(bottleneck and error-digest analysis):
   1. TensorCore 'Wait timeout on sflag' (including HLO op extraction).
   2. SparseCore 'Sflag wait timeout on op' and sequencer halts ('tag:pc').
   3. Program Counter (pc == 0 -> DATA_INPUT_STALL vs pc != 0 -> BAD_TPU_CHIP).
@@ -16,11 +16,19 @@ heuristics of Megascale error aggregation (GetBottlenecks / GetErrorDigest):
 import argparse
 import collections
 from concurrent import futures
+import importlib
 import json
 import os
 import re
 import subprocess
+import sys
 from typing import Any
+
+if __package__:
+  log_query = importlib.import_module(".log_query", __package__)
+else:
+  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+  log_query = importlib.import_module("log_query")
 
 _SFLAG_TC_RE = re.compile(
     r"Wait timeout on sflag.*?['\"]+([^'\"]+)['\"]+"
@@ -65,14 +73,21 @@ def run_gcloud(
       filter_str,
       f"--project={project}",
       "--order=ASC",
-      f"--freshness={freshness}",
+  ]
+  if freshness:
+    command.append(f"--freshness={freshness}")
+  command.extend([
       "--format=json",
       f"--limit={limit}",
-  ]
+  ])
   completed_proc = subprocess.run(
       command, capture_output=True, text=True, check=False
   )
   if completed_proc.returncode != 0:
+    err_msg = completed_proc.stderr or ""
+    kind = log_query.classify_error(err_msg)
+    if kind in ("access", "invalid_argument"):
+      raise log_query.LoggingQueryError(kind, err_msg)
     return []
   try:
     parsed_logs = json.loads(completed_proc.stdout)
@@ -81,29 +96,29 @@ def run_gcloud(
     return []
 
 
-def run_node_node_telemetry(node_name: str) -> str | None:
-  """Resolves a GKE node name to its physical machine via host node_telemetry."""
-  if not node_name or node_name == "unknown":
-    return None
-  command = ["echo", node_name]
-  try:
-    completed_proc = subprocess.run(
-        command, capture_output=True, text=True, check=False
-    )
-  except FileNotFoundError:
-    return None
-  if completed_proc.returncode == 0:
-    return completed_proc.stdout.strip()
+def run_node_telemetry(node_name: str) -> str | None:
+  """Returns physical host telemetry for a GKE node when available.
+
+  External environments do not have access to Google-internal physical host
+  telemetry backends, so this returns None cleanly.
+
+  Args:
+    node_name: GKE node name.
+
+  Returns:
+    None in external environments.
+  """
+  del node_name
   return None
 
 
-def _fetch_node_node_telemetry_for_pod(
+def _fetch_node_telemetry_for_pod(
     pod_name: str, node_name: str
 ) -> tuple[str, str, str | None]:
-  """Helper for concurrent physical host node_telemetry resolution."""
+  """Helper for concurrent physical host telemetry resolution."""
   if not node_name or node_name == "unknown":
     return pod_name, "unknown", None
-  return pod_name, node_name, run_node_node_telemetry(node_name)
+  return pod_name, node_name, run_node_telemetry(node_name)
 
 
 def _extract_log_message(log_entry: dict[str, Any]) -> str:
@@ -129,6 +144,8 @@ def _detect_silent_pods(
   single_stem_to_workers: dict[str, set[int]] = collections.defaultdict(set)
 
   for pod_name in reporting_pods:
+    if "pathways-head" in pod_name:
+      continue
     slice_match = _POD_SLICE_WORKER_RE.match(pod_name)
     if slice_match:
       stem = slice_match.group("stem")
@@ -193,7 +210,7 @@ def _classify_primary_cause(
     outlier_pods: list[str],
     silent_pods: list[str],
 ) -> str:
-  """Infers hang category following Megascale hang attribution priority."""
+  """Infers hang category following MegascaleErrorAggregator priority."""
   if pc_zero_pods and (
       not pc_nonzero_pods or len(pc_zero_pods) <= len(pc_nonzero_pods)
   ):
@@ -334,17 +351,17 @@ def analyze_sflag_logs(
     with futures.ThreadPoolExecutor(max_workers=worker_pool_size) as executor:
       submitted_futures = [
           executor.submit(
-              _fetch_node_node_telemetry_for_pod,
+              _fetch_node_telemetry_for_pod,
               pod_name,
               pod_to_node.get(pod_name, "unknown"),
           )
           for pod_name in sorted_outlier_pods
       ]
       for future in submitted_futures:
-        pod_name, node_name, node_telemetry_output = future.result()
+        pod_name, node_name, telemetry_output = future.result()
         host_mappings[pod_name] = {
             "gke_node": node_name,
-            "physical_machine": node_telemetry_output,
+            "physical_machine": telemetry_output,
         }
 
   silent_pods = _detect_silent_pods(reporting_pods, expected_pods=expected_pods)
@@ -459,7 +476,7 @@ def _print_human_report(report: dict[str, Any]) -> None:
           if phys_machine:
             print(f"      Host Telemetry Output:\n{phys_machine}")
           else:
-            print("      Host node_telemetry mapping unavailable.")
+            print("      Host telemetry mapping unavailable.")
 
   summary_block = {
       "execution_status": report["execution_status"],
@@ -495,6 +512,8 @@ def main() -> None:
       default="180d",
       help="Cloud Logging freshness window (default: 180d)",
   )
+  parser.add_argument("--start", default="", help="Optional UTC start time")
+  parser.add_argument("--end", default="", help="Optional UTC end time")
   parser.add_argument(
       "--limit",
       type=int,
@@ -540,17 +559,30 @@ def main() -> None:
         f" {args.project} (freshness={args.freshness}, order=ASC)..."
     )
 
-  filter_str = (
-      f'resource.labels.pod_name:"{args.workload_prefix}-" AND '
-      '("Wait timeout on sflag" OR "Sflag wait timeout on op" OR '
-      '"halted unexpectedly at tag:pc" OR "halted prematurely")'
-  )
-  logs = run_gcloud(
-      filter_str=filter_str,
-      project=args.project,
-      limit=args.limit,
-      freshness=args.freshness,
-  )
+  clauses = [
+      f'resource.labels.pod_name:"{args.workload_prefix}-"',
+      (
+          '("Wait timeout on sflag" OR "Sflag wait timeout on op" OR '
+          '"halted unexpectedly at tag:pc" OR "halted prematurely" OR '
+          '"Megascale detects a hang")'
+      ),
+  ]
+  if args.start:
+    clauses.append(f'timestamp>="{args.start}"')
+  if args.end:
+    clauses.append(f'timestamp<="{args.end}"')
+  filter_str = " AND ".join(clauses)
+  freshness_val = "" if (args.start or args.end) else args.freshness
+  try:
+    logs = run_gcloud(
+        filter_str=filter_str,
+        project=args.project,
+        limit=args.limit,
+        freshness=freshness_val,
+    )
+  except log_query.LoggingQueryError as exc:
+    log_query.fail(exc, context="diagnose-sflag-hang")
+    return
 
   report = analyze_sflag_logs(
       logs=logs,

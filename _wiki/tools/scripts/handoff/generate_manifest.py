@@ -28,8 +28,8 @@ def validate_topology(
   """Validates topology when data is present.
 
   Args:
-    accelerator_type: Accelerator type; accepted for interface stability but
-      not checked.
+    accelerator_type: Accelerator type; accepted for interface stability but not
+      checked.
     chip_count: Total chip count, or None when unknown.
     slice_count: Slice count, or None when unknown.
 
@@ -179,9 +179,7 @@ def build_incident_manifest(
       "incident_metadata": {
           "storage_key": storage_key,
           "bucket": target_bucket,
-          "case_id": fio.json_value(
-              fio.get_raw(findings, "identity.case_id")
-          ),
+          "case_id": fio.json_value(fio.get_raw(findings, "identity.case_id")),
           "issue_id": fio.json_value(
               fio.get_raw(findings, "identity.issue_id")
           ),
@@ -303,9 +301,7 @@ def build_job_manifest(
           "job_name": workload,
           "storage_key": storage_key,
           "bucket": target_bucket,
-          "case_id": fio.json_value(
-              fio.get_raw(findings, "identity.case_id")
-          ),
+          "case_id": fio.json_value(fio.get_raw(findings, "identity.case_id")),
           "issue_id": fio.json_value(
               fio.get_raw(findings, "identity.issue_id")
           ),

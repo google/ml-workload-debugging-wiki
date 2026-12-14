@@ -13,7 +13,7 @@
     "troubleshoot"
   ],
   "execution_mode": "command",
-  "instruction": "kubectl get events -n ${namespace} --sort-by='.metadata.creationTimestamp' | grep -E \"Eviction due to machine group\"",
+  "instruction": "kubectl get events -n ${namespace} --sort-by='.metadata.creationTimestamp' | grep -E \"(VMM_STAYDOWN|VMM_STAY_DOWN|Eviction due to machine group)\"",
   "summary_fields": [
     "total_found",
     "deduplicated_count",

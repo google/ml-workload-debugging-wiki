@@ -1,3 +1,4 @@
+
 # `/dashboard` Command
 
 Claude Code command for configuring and launching the GKE Capacity & Triage
@@ -19,8 +20,9 @@ and generate deep-linked URLs.
 -   `/dashboard` (defaults to active gcloud project or ambient configuration)
 
 > [!NOTE] The local web UI daemon (`_dashboard/server.py`) is an optional
-> companion component. In external checkouts where `_dashboard/` is not bundled,
-> use `/troubleshoot` and `_wiki/tools/scripts/python_glue_runner.py` directly.
+> companion component (if running). For headless CLI troubleshooting without
+> launching the web UI, use `/troubleshoot` and
+> `_wiki/tools/scripts/python_glue_runner.py` directly.
 
 ## Execution Flow & Actions
 

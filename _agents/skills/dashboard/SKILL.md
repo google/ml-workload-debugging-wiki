@@ -11,6 +11,7 @@ description: >-
   log querying or automated failure attribution (use the troubleshoot skill).
 ---
 
+
 # `/dashboard` — GKE Capacity & Triage Dashboard Launch
 
 Antigravity counterpart of the Claude Code `/dashboard` command
@@ -26,8 +27,9 @@ deep-linked diagnostic URLs.
 -   `/dashboard` (defaults to active gcloud project or ambient configuration)
 
 > [!NOTE] The local web UI daemon (`_dashboard/server.py`) is an optional
-> companion component. In external checkouts where `_dashboard/` is not bundled,
-> use `/troubleshoot` and `_wiki/tools/scripts/python_glue_runner.py` directly.
+> companion component (if running). For headless CLI troubleshooting without
+> launching the web UI, use `/troubleshoot` and
+> `_wiki/tools/scripts/python_glue_runner.py` directly.
 
 ## Execution Flow & Actions
 

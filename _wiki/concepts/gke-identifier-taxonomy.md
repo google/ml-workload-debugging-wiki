@@ -25,10 +25,10 @@ mutating ones) will cause API failures.
 | **GKE Hostname** | `example-workload-worker-job0-1-12` | Pod hostname (host label). | Pod metadata / State logs | Log filtering |
 | **GKE Node Name / GCE VM Name** | `gke-tpu-node-xxxx` | The underlying GCE VM instance. | `[[get-node-from-pod-logs]]` | `[[report-host-as-faulty]]` |
 
-**Stable Machine Identifier**: gives the VM + physical host a stable ID that
-survives VM-ID and GKE-instance-name changes, allowing tracking of recurring bad
-machines across rotations. Without it, rotating VM names hide repeat failures on
-the same host.
+**Persistent Host ID**: offered only to select large customers. It gives the
+VM + physical host a stable ID that survives VM-ID and GKE-instance-name
+changes, so the customer can track a recurring bad machine across rotations.
+Without it, rotating VM names hide repeat failures on the same host.
 
 ## Key Debugging Rule
 

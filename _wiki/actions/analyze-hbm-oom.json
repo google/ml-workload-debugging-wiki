@@ -1,7 +1,7 @@
 {
   "title": "Analyze HBM Out of Memory (Error 1000)",
   "type": "action",
-  "description": "Deterministic diagnostic action to analyze XLA TPU HBM OOM allocation tables (Error E1000), disambiguate compile-time static HBM OOM vs runtime fragmentation OOM vs host RAM OOM (exit code 137), break down peak heap consumers (temporaries, arguments, outputs, aliases), and recommend concrete rematerialization, buffer donation, and SPMD sharding mitigations.",
+  "description": "Deterministic diagnostic action to analyze XLA TPU HBM OOM allocation logs (Error E1000), disambiguate compile-time static HBM OOM vs runtime HBM allocation failure vs host RAM OOM (exit code 137), classify E1000 into Scenario 1 (TensorCore vs SparseCore HBM balance), Scenario 2 (unexpectedly large >50% single allocation / jax.debug.print / replication), or Scenario 3 (aggregate allocations 3A-3F), and recommend concrete rematerialization, buffer donation, and SPMD sharding mitigations for [[hbm-oom]] and [[tpu-coordinator-oom]].",
   "internal_only": false,
   "tags": [
     "tpu",
@@ -10,7 +10,7 @@
     "analysis"
   ],
   "created": "2026-10-09",
-  "updated": "2026-10-09",
+  "updated": "2026-10-22",
   "entrypoints": [
     "troubleshoot"
   ],
@@ -19,10 +19,13 @@
   "summary_fields": [
     "execution_status",
     "oom_category",
+    "e1000_scenario",
     "peak_hbm_bytes",
+    "device_limit_bytes",
     "dominant_consumer",
     "root_cause"
   ],
+  "requires_approval": false,
   "parameters": {
     "workload_name": {
       "type": "string",

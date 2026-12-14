@@ -7,7 +7,6 @@ created: 2026-06-13
 updated: 2026-10-20
 ---
 
-
 ## Overview
 
 A symptom in a higher layer is often caused by a lower layer. Before treating a

@@ -7,6 +7,7 @@ created: 2026-06-11
 updated: 2026-09-15
 ---
 
+
 ## Definition
 
 Project Quotas are the first layer of gatekeeping in the TPU provisioning stack.
@@ -59,8 +60,7 @@ It is critical to distinguish when a quota error occurs:
 
 ## Operational Inspection
 
-To check the current quota usage and limits for a project, use the `telemetry`
-tool:
+To check the current quota usage and limits for a project, use `gcloud`:
 
 -   **Fetch Quota details**:
 

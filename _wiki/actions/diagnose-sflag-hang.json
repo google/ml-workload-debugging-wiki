@@ -5,16 +5,17 @@
   "internal_only": false,
   "tags": [
     "tpu",
+    "pathways",
     "timeout",
     "hangs"
   ],
   "created": "2026-07-20",
-  "updated": "2026-10-13",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],
   "execution_mode": "command",
-  "instruction": "python3 tools/scripts/diagnose_sflag_hang.py ${workload_prefix} --project=${project} --freshness=${freshness} --expected_pods=${expected_pods} --max_concurrent_workers=${max_concurrent_workers} --output_file=${output_file}",
+  "instruction": "python3 tools/scripts/diagnose_sflag_hang.py ${workload_prefix} --project=${project} --freshness=${freshness} --start=\"${start}\" --end=\"${end}\" --expected_pods=${expected_pods} --max_concurrent_workers=${max_concurrent_workers} --output_file=${output_file}",
   "summary_fields": [
     "execution_status",
     "total_logs_analyzed",
@@ -36,7 +37,17 @@
     "freshness": {
       "type": "string",
       "default": "180d",
-      "description": "gcloud log-read window (defaults to 180d to avoid missing incidents older than 1 day)."
+      "description": "gcloud log-read window (defaults to 180d to avoid missing incidents older than 1 day; ignored when start/end are supplied)."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Optional explicit UTC start timestamp (RFC3339), overriding --freshness."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Optional explicit UTC end timestamp (RFC3339)."
     },
     "expected_pods": {
       "type": "integer",

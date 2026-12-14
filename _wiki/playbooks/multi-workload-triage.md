@@ -9,6 +9,7 @@ created: 2026-06-13
 updated: 2026-10-06
 ---
 
+
 ## Overview
 
 When debugging a series of related workload runs (e.g., `workload-name-1`, `-2`,
@@ -132,9 +133,9 @@ attempt fails or slows down.
     class of workload, record them as [[known-bad-cubes]] instead of leaving
     each user to exclude them.
 
-    If the run progresses without them, isolate via [[node-isolation-methodology]].
-    If the error appears on all nodes and slices, it is config or software, not
-    a host.
+    If the run progresses without them, isolate via
+    [[node-isolation-methodology]]. If the error appears on all nodes and
+    slices, it is config or software, not a host.
 
 ## Connections
 

@@ -68,13 +68,14 @@ their associated debugging pages.
         group 16 hosts (64 chips) into a `4x4x4` **cube** — the unit of shared
         power, cooling, copper intra-cube ICI, and the minimum fault-isolation
         unit on 3D-torus TPU pods (see Cluster Infrastructure,
-        [[node-isolation-methodology]], [[superslicing-subslicing]]). Inter-cube ICI
-        links traverse Optical Circuit Switches (OCS) with **ICI Resiliency**
-        enabled by default on slices `>= 4x4x4`. Shapes where `2A=B=C` or
-        `2A=2B=C` (`4x4x8`, `4x8x8`, `8x8x16`, `8x16x16`, `12x12x24`) support
-        **Twisted Torus** links on `v4` and `v5p` for ~40%–70% higher bisection
-        bandwidth. Note that `v4-<N>` slice names count TensorCores (2x chips),
-        whereas newer generations specify chip topologies or chip counts.
+        [[node-isolation-methodology]], [[superslicing-subslicing]]). Inter-cube
+        ICI links traverse Optical Circuit Switches (OCS) with **ICI
+        Resiliency** enabled by default on slices `>= 4x4x4`. Shapes where
+        `2A=B=C` or `2A=2B=C` (`4x4x8`, `4x8x8`, `8x8x16`, `8x16x16`,
+        `12x12x24`) support **Twisted Torus** links on `v4` and `v5p` for
+        ~40%–70% higher bisection bandwidth. Note that `v4-<N>` slice names
+        count TensorCores (2x chips), whereas newer generations specify chip
+        topologies or chip counts.
 
     -   **2D Torus Generations (`v5e`, `v6e`)**: Scale up to `16x16` (256 chips)
         per Pod using 8-chip physical hosts. Multi-host training slices use

@@ -2,12 +2,13 @@
 title: Pod Analyzer Playbook
 type: playbook
 internal_only: false
-tags: [triage, methodology, scheduling]
+tags: [tpu, pathways, triage, methodology, scheduling]
 created: 2026-07-16
-updated: 2026-07-21
+updated: 2026-11-11
 contested: false
 contradictions: []
 ---
+
 
 # Pod Analyzer Playbook (2-Stage Workload Verification)
 
@@ -74,14 +75,39 @@ If 100% of pods scheduled, verify that all pods transitioned cleanly from
 
 ### Stage 2a: Triage Startup & Initialization Errors (Cloud Logging `--order asc` Gotchas)
 
-1.  **Image Pull Failures (`reason: "BackOff"` vs `"ImagePullBackOff"`)**: In
-    GKE and Cloud Logging, Kubelet logs container pull backoffs under
-    `jsonPayload.reason: "BackOff"` or `"Failed"` with message
-    `Back-off pulling image...`. During megascale bursts (14,336 chips),
-    simultaneous pulls of sidecars
-    (`gke.gcr.io/gcs-fuse-csi-driver-sidecar-mounter:gcsfuse_3_6_0`) or
-    main containers saturate Cloud NAT and registry TCP tables
-    (`dial tcp ... i/o timeout`).
+1.  **Image Pull Failures (`reason: "BackOff"` / `"ImagePullBackOff"` /
+    `"ErrImagePull"`)**: In GKE and Cloud Logging, Kubelet logs container pull
+    backoffs under `jsonPayload.reason: "BackOff"` or `"Failed"` with message
+    `Back-off pulling image...`. Because containers in `ImagePullBackOff` or
+    `ErrImagePull` never start, their container logs are completely empty—do not
+    look for the root cause in application logs. Instead, follow these 3 steps
+    in order:
+
+    1.  Read the exact pull error in the pod events (`--action=pod-events` in
+        [[debug-workload-script]], [[pod-analyzer]], or `kubectl describe pod`):
+        distinguish a missing tag/manifest (`manifest unknown`, `not found`), an
+        IAM permission error, or a network timeout (e.g. during 14,336-chip
+        bursts when simultaneous pulls saturate Cloud NAT / registry TCP tables
+        with `dial tcp ... i/o timeout`). Note two gotchas:
+
+        -   If `pod-analyzer` returns `ALL_PODS_SCHEDULED_AND_RUNNING` when **0
+            events** were returned, verify raw pod status and `pod-events`
+            directly before concluding pods are healthy.
+
+        -   On `pathways-head` pods using GKE native sidecars (`initContainers`
+            with `restartPolicy: Always`), `Init:ImagePullBackOff` on an earlier
+            container (such as a nonexistent `pathways-proxy` tag) starts
+            sequentially and can mask bad image tags on later containers.
+
+    2.  For a missing tag or manifest, list the published tags in Artifact
+        Registry (`gcloud artifacts docker tags list <repository>/<image>` or
+        `gcloud artifacts docker images list <repository>`; for example,
+        `colocated_python_server:jax-0.5.1` was never published—use
+        `jax-0.5.3`).
+
+    3.  Switch to a published tag matching the workload's JAX version
+        (`jax-0.x.y`), or grant the node service account pull permissions on the
+        repository if the error is `403 Forbidden` / permission denied.
 2.  **Volume Mount & RBAC Failures (`FailedMount`)**: During massive pod
     assignment bursts, `NodeAuthorizer` object relationship graph propagation
     lag causes Kubelet to log `serviceaccounts "default" is forbidden... no
@@ -101,4 +127,7 @@ If 100% of pods scheduled, verify that all pods transitioned cleanly from
 -   **Actions**:
     -   [[pod-analyzer]]
 -   **Playbooks**:
+    -   [[pathways-debugging-principles]]
     -   [[workload-disruption-orchestration]]
+-   **Tools**:
+    -   [[debug-workload-script]]

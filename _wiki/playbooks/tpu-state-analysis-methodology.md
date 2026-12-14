@@ -7,6 +7,7 @@ created: 2026-06-11
 updated: 2026-09-15
 ---
 
+
 ## Definition
 
 **TPU State Analysis Methodology** describes how to identify root culprit
@@ -26,7 +27,7 @@ To capture precise state on hang timeouts:
 
 ## Wait Timeout on sflag Analysis
 
--   **Symptom Log**: `[chip_TC0]: Wait timeout on sflag
+-   **Symptom Log**: `[v9.5x15x3_TC0]: Wait timeout on sflag
     {[#allocation33477]} 'sparse-core-wait' ... hlo: all-reduce.1418...`
 -   **Verify Both TC and SC**:
     -   **TensorCore (TC)**: Focuses on compute and synchronization. Stalls here

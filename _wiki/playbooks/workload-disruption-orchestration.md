@@ -20,11 +20,12 @@ primary orchestration agent when investigating ML workload disruptions
 (restarts, reshards, and crashes).
 
 > [!IMPORTANT] **Mandatory Subagent Execution Rule:** The main orchestrator
-> agent MUST delegate work using background subagents (`dispatch_subagent`). Stage
-> 1 timeline extraction MUST be executed by spawning the `job-disruption-agent`
-> subagent. Stage 2 triaging MUST spawn `app_analyzer` (application logs),
-> `hw_analyzer` (VM terminations), and `pod-analyzer` (GKE pod lifecycle &
-> startup stalls). The main agent MUST NOT execute these stages inline.
+> agent MUST delegate work using background subagents (`dispatch_subagent`).
+> Stage 1 timeline extraction MUST be executed by spawning the
+> `job-disruption-agent` subagent. Stage 2 triaging MUST spawn `app_analyzer`
+> (application logs), `hw_analyzer` (VM terminations), and `pod-analyzer` (GKE
+> pod lifecycle & startup stalls). The main agent MUST NOT execute these stages
+> inline.
 
 It enforces a **clear separation of concerns**:
 
@@ -172,6 +173,33 @@ failure signature from that attempt's logs (e.g., slice placement `DATA_LOSS`,
 GPU `cuInit` errors, or `pjit` tensor shape mismatches), alongside Kueue queue
 scaling/admission delays and any manual sequence jobset transitions (e.g.
 `cr1->cr2`).
+
+### Public-SDK-First Slice Lifecycle States, Multi-Orchestrator Node Discovery & Disruption Attribution
+
+1.  **Slice Lifecycle State Breakdown (`slice_state_summary`)**:
+    [[lookup-workload-timestamps]] automatically computes `slice_state_summary`
+    (`seconds_in_state` across `WAIT`, `SETUP`, `RUN`, `IN_PLACE_RESTART`, and
+    `STOP`, plus `productive_run_ratio`, `slice_vm_counts`, and
+    `dominant_non_run_state`) from public Cloud Monitoring (`tpu_worker`
+    utilization and `k8s_container` restart counts). Use `slice_state_summary`
+    to quantify whether a workload spent disproportionate time stuck in `WAIT`
+    (Kueue/provisioner scheduling skew), `SETUP` (XLA compilation /
+    initialization), `IN_PLACE_RESTART`, or inter-attempt `STOP` gaps.
+2.  **Multi-Orchestrator Pod/Node Resolution & `GkeNode` Specs**:
+    [[resolve-workload-nodes]] resolves pods and nodes across JobSet,
+    LeaderWorkerSet (`LWS`), Ray (`RayJob` / `RayCluster`), Kubeflow
+    (`PyTorchJob`, `JAXJob`, `TFJob`), Kueue, and Slurm using public Cloud
+    Logging, Cloud Monitoring (`kubernetes.io/container/uptime`), and `kubectl`,
+    while [[resolve-workload-infra-specs]] extracts full `GkeNode` specs
+    (`node_pool`, `slice_id`, `worker_id`, `tpu_topology`, `Spot` / `DWS` /
+    `Reservation` provisioning, `maintenance_interval`, `subnetwork`, and
+    `os_image` / `kernel_version` / `kubelet_version`).
+3.  **Unified Disruption Attribution (`disruption_attribution_summary`)**:
+    [[query-mldiagnostics-monitored-events]] combines public ML Diagnostics
+    `MonitoredEvent` entries, GCE System Event Audit Logs, GCE VM lifecycle
+    metadata (`preempted`, `upcomingMaintenance`), and Cloud TPU v2 `nodes.get`
+    `symptoms[]` into `disruption_attribution_summary` (`attributed_cause`,
+    `interruption_type`, `downstream_symptom_type`, `affected_nodes`).
 
 --------------------------------------------------------------------------------
 
@@ -357,6 +385,7 @@ Failure Table.
 
 -   **Actions**:
     -   [[job-disruption-timeline]]
+    -   [[query-disruption-events]]
     -   [[resolve-workload-infra-specs]]
 -   **Playbooks**:
     -   [[pod-analyzer-playbook]]

@@ -7,6 +7,7 @@ created: 2026-07-20
 updated: 2026-07-20
 ---
 
+
 # Python Glue Runner
 
 ## Overview
@@ -35,7 +36,7 @@ python3 tools/scripts/python_glue_runner.py <action_name> '<parameters_json>'
 For example:
 
 ```bash
-python3 tools/scripts/python_glue_runner.py triage-workload-signals '{"workload_prefix": "my-workload", "project": "my-project"}'
+python3 tools/scripts/python_glue_runner.py triage-workload-signals '{"workload_prefix": "pw-6x2k", "project": "cloud-tpu-dev"}'
 ```
 
 ### Interpolation Behavior

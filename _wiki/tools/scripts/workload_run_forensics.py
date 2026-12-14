@@ -15,13 +15,22 @@ All operations are strictly read-only (`gcloud logging read`, `kubectl get`,
 """
 
 import argparse
+import concurrent.futures
 import datetime
+import importlib
 import json
 import os
 import re
 import subprocess
+import sys
 from typing import Any
 import zoneinfo
+
+if __package__:
+  log_query = importlib.import_module(".log_query", __package__)
+else:
+  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+  log_query = importlib.import_module("log_query")
 
 NODES_PER_TPU7X_CUBE = 16
 # FATAL (tensorflow/compiler/xla/runtime/common_lib.cc)
@@ -35,9 +44,10 @@ _TAS_RE = re.compile(
     re.DOTALL,
 )
 _QUOTA_RE = re.compile(
-    r"insufficient\s+unused\s+quota\s+in\s+cohort\s+for\s+"
+    r"(?:to\s+pod\s+set\s+(?P<pod_set>[^\s:]+):\s*)?"
+    r"insufficient\s+unused\s+quota(?:\s+in\s+cohort)?\s+for\s+"
     r"(?P<resource>[^\s,]+)\s+in\s+flavor\s+(?P<flavor>[^\s,]+),\s*"
-    r"(?P<needed_amount>\d+)\s+more\s+needed",
+    r"(?P<needed_amount>\d+)(?P<needed_unit>[A-Za-z]+)?\s+more\s+needed",
     re.IGNORECASE,
 )
 _ASSIGNED_NODE_RE = re.compile(
@@ -100,20 +110,13 @@ def _fetch_logging_json(
     order: str = "asc",
 ) -> list[dict[str, Any]]:
   """Runs a read-only `gcloud logging read` command returning JSON entries."""
-  out = _run_readonly_cmd([
-      "gcloud",
-      "logging",
-      "read",
+  return log_query.read_entries(
+      project_id,
       log_filter,
-      f"--project={project_id}",
-      f"--limit={limit}",
-      f"--order={order}",
-      "--format=json",
-  ])
-  if not out.strip():
-    return []
-  data = json.loads(out)
-  return data if isinstance(data, list) else []
+      limit,
+      order=order,
+      timeout=120,
+  )
 
 
 def _write_output_and_summary(
@@ -141,19 +144,29 @@ def _write_output_and_summary(
   print("---------------------------------------")
 
 
+def _clean_prefix(workload_prefix: str) -> str:
+  """Strips an optional `<kind>:` prefix from a workload prefix."""
+  raw = (workload_prefix or "").strip()
+  if ":" in raw:
+    _, _, name = raw.partition(":")
+    return name.strip()
+  return raw
+
+
 def _extract_jobset_name(raw_name: str, workload_prefix: str) -> str:
-  """Extracts the JobSet name (e.g. `train-8k-5`) from a Job or Pod name."""
+  """Extracts the JobSet/LWS name (e.g. `train-8k-5`) from a Job or Pod."""
   if not raw_name:
     return ""
+  clean_prefix = _clean_prefix(workload_prefix)
   match = re.search(
-      rf"^({re.escape(workload_prefix)}-\d+)\b",
+      rf"^({re.escape(clean_prefix)}-\d+)\b",
       raw_name,
   )
   if match:
     return match.group(1)
-  if raw_name.startswith(workload_prefix):
+  if raw_name.startswith(clean_prefix):
     parts = raw_name.split("-")
-    prefix_parts = workload_prefix.split("-")
+    prefix_parts = clean_prefix.split("-")
     if len(parts) > len(prefix_parts):
       return "-".join(parts[: len(prefix_parts) + 1])
     return raw_name
@@ -182,9 +195,171 @@ def extract_nodepool_from_node(node_name: str, cluster_name: str = "") -> str:
   return name
 
 
+def _detect_run_config_anomalies(
+    run_doc: dict[str, Any],
+    workload_prefix: str = "",
+    project_id: str = "",
+) -> list[dict[str, Any]]:
+  """Detects common Pathways/JobSet/hostNetwork configuration anomalies."""
+  del workload_prefix, project_id
+  anomalies: list[dict[str, Any]] = []
+  containers = run_doc.get("containers") or []
+  env = run_doc.get("env") or {}
+  extracted = run_doc.get("extracted_flags") or {}
+  max_slice_restarts = run_doc.get("max_slice_restarts") or []
+
+  proxy_containers = [
+      c for c in containers if "pathways-proxy" in (c.get("name") or "")
+  ]
+  rm_present = any("pathways-rm" in (c.get("name") or "") for c in containers)
+  proxy_has_virtual_slices = bool(extracted.get("virtual_slices")) or any(
+      re.search(r"--virtual[_-]slices", c.get("command") or "")
+      for c in proxy_containers
+  )
+  has_elastic_signal = (
+      bool(max_slice_restarts)
+      or any(
+          "elastic_enable" in k.lower()
+          or "num_elastic_slices" in k.lower()
+          or "elastic" in k.lower()
+          or "elastic" in str(v).lower()
+          for k, v in env.items()
+      )
+      or any(
+          "elastic_enable" in (c.get("command") or "").lower()
+          or "num_elastic_slices" in (c.get("command") or "").lower()
+          for c in containers
+      )
+  )
+  if proxy_containers and not proxy_has_virtual_slices:
+    if has_elastic_signal or rm_present:
+      run_doc["virtual_slices_missing_on_proxy"] = True
+    if has_elastic_signal:
+      anomalies.append({
+          "code": "MISSING_VIRTUAL_SLICES_FLAG",
+          "detail": (
+              "pathways-proxy container is missing --virtual_slices while "
+              "elastic flags/env or workers.maxSliceRestarts are present."
+          ),
+      })
+
+  sidecar_flags = extracted.get("sidecar_name") or []
+  has_colocated_sidecar = any(
+      "colocated-python-sidecar" in (c.get("name") or "") for c in containers
+  )
+  if sidecar_flags and not has_colocated_sidecar:
+    anomalies.append({
+        "code": "DANGLING_SIDECAR_NAME_FLAG",
+        "detail": (
+            f"--sidecar_name={sidecar_flags} is set, but no "
+            "colocated-python-sidecar container exists in the pod spec."
+        ),
+    })
+
+  collisions = list(run_doc.get("_prom_collisions") or [])
+  if not collisions and run_doc.get("host_network"):
+    port_re = re.compile(
+        r"--(?:temporary_flag_for_debugging_prometheus_exporter_port|"
+        r"(?:prometheus|metrics|monitoring)[a-z0-9_-]*port)[=\s]+(\d+)",
+        re.IGNORECASE,
+    )
+    by_port: dict[str, list[str]] = {}
+    for c in containers:
+      for m in port_re.finditer(c.get("command") or ""):
+        by_port.setdefault(m.group(1), []).append(c.get("name") or "container")
+    for port, cnames in by_port.items():
+      if len(cnames) >= 2:
+        collisions.append((port, cnames))
+  for port, cnames in collisions:
+    anomalies.append({
+        "code": "HOSTNETWORK_PROMETHEUS_PORT_COLLISION",
+        "detail": (
+            f"Multiple containers ({', '.join(cnames)}) share Prometheus/"
+            f"exporter port {port} on hostNetwork or a shared pod."
+        ),
+    })
+
+  low_restarts = []
+  for val in max_slice_restarts:
+    try:
+      if int(val) <= 1:
+        low_restarts.append(int(val))
+    except (TypeError, ValueError):
+      pass
+  if low_restarts:
+    anomalies.append({
+        "code": "LOW_MAX_SLICE_RESTARTS_BUDGET",
+        "detail": (
+            f"workers.maxSliceRestarts={low_restarts} (<= 1); a single slice "
+            "failure can exhaust the budget and trigger a full JobSet restart "
+            "before elastic recovery completes."
+        ),
+    })
+
+  return anomalies
+
+
+def _extract_pod_status_signals(
+    entry: dict[str, Any],
+) -> tuple[int | None, int, bool]:
+  """Extracts container exit and log-expiration signals from a pod audit entry.
+
+  Args:
+    entry: Cloud Audit Log entry containing pod status information.
+
+  Returns:
+    A 3-tuple `(workload_container_exit_code, worker_rm_proxy_failures,
+    logs_expired)` where:
+      - `workload_container_exit_code`: Integer exit code of the primary
+        workload container, or `None` if no terminated workload container
+        status with an integer `exitCode` is present.
+      - `worker_rm_proxy_failures`: Count of worker, `pathways-rm`, or
+        `pathways-proxy` containers with a non-zero exit code.
+      - `logs_expired`: True if `audit_only_logs_expired` is set on `entry`.
+  """
+  proto = entry.get("protoPayload") or {}
+  req = proto.get("request") or {}
+  resp = proto.get("response") or {}
+  status_obj = (
+      req.get("status") or resp.get("status") or entry.get("status") or {}
+  )
+  wl_exit_code: int | None = None
+  infra_failures = 0
+  if isinstance(status_obj, dict):
+    all_statuses = list(status_obj.get("containerStatuses") or []) + list(
+        status_obj.get("initContainerStatuses") or []
+    )
+    for cs in all_statuses:
+      if not isinstance(cs, dict):
+        continue
+      cname = str(cs.get("name") or "").lower()
+      state = cs.get("state") or {}
+      last_state = cs.get("lastState") or {}
+      term = (
+          state.get("terminated")
+          or last_state.get("terminated")
+          or cs.get("terminated")
+          or {}
+      )
+      if isinstance(term, dict) and "exitCode" in term:
+        try:
+          ecode = int(term["exitCode"])
+        except (TypeError, ValueError):
+          continue
+        if "workload" in cname or cname in ("main", "jax-tpu", "user-workload"):
+          wl_exit_code = ecode
+        elif ecode != 0 and any(
+            k in cname for k in ("worker", "pathways-rm", "pathways-proxy")
+        ):
+          infra_failures += 1
+  logs_expired = bool(entry.get("audit_only_logs_expired"))
+  return wl_exit_code, infra_failures, logs_expired
+
+
 def recover_specs_from_audit_entries(
     entries: list[dict[str, Any]],
     workload_prefix: str,
+    project_id: str = "",
 ) -> dict[str, Any]:
   """Extracts per-run JobSet specs from `io.k8s.batch.v1.jobs.create` audit logs.
 
@@ -195,16 +370,24 @@ def recover_specs_from_audit_entries(
   Args:
     entries: Audit log entries (`io.k8s.batch.v1.jobs.create`).
     workload_prefix: Workload name prefix (e.g. `train-8k`).
+    project_id: Optional GCP project ID.
 
   Returns:
     Dict containing `runs` (ordered chronologically), `exclusion_counts_by_run`,
     `exclusion_list_drift`, and `pins_healthy_only`.
   """
+  clean_prefix = _clean_prefix(workload_prefix)
   sorted_entries = sorted(entries, key=lambda entry: entry.get("timestamp", ""))
   raw_runs: list[dict[str, Any]] = []
 
   for entry in sorted_entries:
     ts = entry.get("timestamp", "")
+    res_proj = (
+        ((entry.get("resource") or {}).get("labels") or {}).get("project_id")
+        or project_id
+        or ""
+    )
+    wl_exit, infra_fails, entry_expired = _extract_pod_status_signals(entry)
     proto = entry.get("protoPayload") or {}
     req = proto.get("request") or {}
     meta = req.get("metadata") or {}
@@ -214,9 +397,15 @@ def recover_specs_from_audit_entries(
     jobset_name = (
         labels.get("jobset.sigs.k8s.io/jobset-name")
         or annotations.get("jobset.sigs.k8s.io/jobset-name")
-        or _extract_jobset_name(meta.get("name", ""), workload_prefix)
+        or labels.get("leaderworkerset.sigs.k8s.io/name")
+        or labels.get("leaderworkerset.sigs.k8s.io/lws-name")
+        or _extract_jobset_name(
+            meta.get("name", "")
+            or proto.get("resourceName", "").rsplit("/", 1)[-1],
+            clean_prefix,
+        )
     )
-    if not jobset_name or not jobset_name.startswith(workload_prefix):
+    if not jobset_name or not jobset_name.startswith(clean_prefix):
       continue
 
     spec = req.get("spec") or {}
@@ -224,7 +413,50 @@ def recover_specs_from_audit_entries(
     tmpl_meta = tmpl.get("metadata") or {}
     tmpl_labels = tmpl_meta.get("labels") or {}
     tmpl_ann = tmpl_meta.get("annotations") or {}
-    pod_spec = tmpl.get("spec") or {}
+    pod_specs: list[dict[str, Any]] = []
+    if isinstance(tmpl.get("spec"), dict) and tmpl.get("spec"):
+      pod_specs.append(tmpl["spec"])
+    for rj in spec.get("replicatedJobs") or []:
+      if isinstance(rj, dict):
+        rj_pod = (
+            ((rj.get("template") or {}).get("spec") or {})
+            .get("template", {})
+            .get("spec")
+        )
+        if isinstance(rj_pod, dict) and rj_pod:
+          pod_specs.append(rj_pod)
+    for w_spec in spec.get("workers") or []:
+      if isinstance(w_spec, dict):
+        w_pod = (w_spec.get("template") or {}).get("spec")
+        if isinstance(w_pod, dict) and w_pod:
+          pod_specs.append(w_pod)
+    ctrl_pod = (spec.get("controllerTemplate") or {}).get("spec")
+    if isinstance(ctrl_pod, dict) and ctrl_pod:
+      pod_specs.append(ctrl_pod)
+    pod_spec = pod_specs[0] if pod_specs else {}
+
+    failure_policy = spec.get("failurePolicy")
+    backoff_limit = spec.get("backoffLimit")
+    backoff_limit_per_index = spec.get("backoffLimitPerIndex")
+    for rj in spec.get("replicatedJobs") or []:
+      if isinstance(rj, dict):
+        rj_job_spec = (rj.get("template") or {}).get("spec") or {}
+        if isinstance(rj_job_spec, dict):
+          if (
+              backoff_limit is None
+              and rj_job_spec.get("backoffLimit") is not None
+          ):
+            backoff_limit = rj_job_spec.get("backoffLimit")
+          if (
+              backoff_limit_per_index is None
+              and rj_job_spec.get("backoffLimitPerIndex") is not None
+          ):
+            backoff_limit_per_index = rj_job_spec.get("backoffLimitPerIndex")
+    max_slice_restarts: list[Any] = [
+        w.get("maxSliceRestarts")
+        for w in spec.get("workers") or []
+        if isinstance(w, dict) and "maxSliceRestarts" in w
+    ]
 
     queue_name = (
         labels.get("kueue.x-k8s.io/queue-name")
@@ -268,21 +500,89 @@ def recover_specs_from_audit_entries(
         "HEALTHY" in partition_states and "DEGRADED" not in partition_states
     )
 
-    # Extract container env & image for observability cross-reference
-    containers = pod_spec.get("containers") or []
+    # Extract all containers and initContainers (including native sidecars)
     env_map: dict[str, str] = {}
     image = ""
     command_str = ""
-    if containers:
-      container_zero = containers[0]
+    all_containers_summary: list[dict[str, Any]] = []
+    native_sidecars: list[dict[str, Any]] = []
+    host_network = any(bool(ps.get("hostNetwork")) for ps in pod_specs)
+    shared_prom_collisions: list[tuple[str, list[str]]] = []
+    extracted_flags: dict[str, Any] = {
+        "virtual_slices": [],
+        "sidecar_name": [],
+        "prometheus_flags": [],
+    }
+
+    primary_containers = pod_spec.get("containers") or []
+    if primary_containers:
+      container_zero = primary_containers[0]
       image = container_zero.get("image", "")
       cmd_parts = list(container_zero.get("command") or []) + list(
           container_zero.get("args") or []
       )
       command_str = " ".join(str(part) for part in cmd_parts)
-      for env_item in container_zero.get("env") or []:
-        if "name" in env_item and "value" in env_item:
-          env_map[env_item["name"]] = str(env_item["value"])
+
+    prom_port_re = re.compile(
+        r"--(?:temporary_flag_for_debugging_prometheus_exporter_port|"
+        r"(?:prometheus|metrics|monitoring)[a-z0-9_-]*port)[=\s]+(\d+)",
+        re.IGNORECASE,
+    )
+    for ps in pod_specs:
+      ps_host_net = bool(ps.get("hostNetwork"))
+      ps_ports: dict[str, list[str]] = {}
+      ps_container_count = 0
+      for section, is_init in (("initContainers", True), ("containers", False)):
+        for c in ps.get(section) or []:
+          if not isinstance(c, dict):
+            continue
+          ps_container_count += 1
+          c_name = str(c.get("name") or "")
+          c_cmd = " ".join(
+              str(p)
+              for p in list(c.get("command") or []) + list(c.get("args") or [])
+          )
+          c_env = {
+              str(e["name"]): str(e["value"])
+              for e in c.get("env") or []
+              if isinstance(e, dict) and "name" in e and "value" in e
+          }
+          env_map.update(c_env)
+          rec: dict[str, Any] = {
+              "name": c_name,
+              "image": str(c.get("image") or ""),
+              "section": section,
+              "command": c_cmd,
+          }
+          if is_init and c.get("restartPolicy"):
+            rec["restartPolicy"] = str(c.get("restartPolicy"))
+          all_containers_summary.append(rec)
+          if is_init and str(c.get("restartPolicy") or "") == "Always":
+            native_sidecars.append(rec)
+          for match_vs in re.finditer(r"--virtual[_-]slices[=\s]+(\S+)", c_cmd):
+            val = match_vs.group(1)
+            if val not in extracted_flags["virtual_slices"]:
+              extracted_flags["virtual_slices"].append(val)
+          for match_sc in re.finditer(r"--sidecar[_-]name[=\s]+(\S+)", c_cmd):
+            val = match_sc.group(1)
+            if val not in extracted_flags["sidecar_name"]:
+              extracted_flags["sidecar_name"].append(val)
+          for match_prom in re.finditer(
+              r"--[a-z0-9_-]*(?:prometheus|metrics|monitoring)[a-z0-9_-]*(?:[=\s]+\S+)?",
+              c_cmd,
+              re.IGNORECASE,
+          ):
+            val = match_prom.group(0)
+            if val not in extracted_flags["prometheus_flags"]:
+              extracted_flags["prometheus_flags"].append(val)
+          for match_pport in prom_port_re.finditer(c_cmd):
+            ps_ports.setdefault(match_pport.group(1), []).append(
+                c_name or section
+            )
+      if ps_host_net or ps_container_count >= 2:
+        for port, cnames in ps_ports.items():
+          if len(cnames) >= 2:
+            shared_prom_collisions.append((port, cnames))
 
     # Merge into an existing run if same jobset_name within 5 minutes
     merged = False
@@ -302,11 +602,54 @@ def recover_specs_from_audit_entries(
               existing["excluded_pools"].append(pool)
           existing["excluded_pools_count"] = len(existing["excluded_pools"])
           existing["child_jobs_count"] += 1
+          if failure_policy and not existing.get("failure_policy"):
+            existing["failure_policy"] = failure_policy
+          if (
+              backoff_limit is not None
+              and existing.get("backoff_limit") is None
+          ):
+            existing["backoff_limit"] = backoff_limit
+          if (
+              backoff_limit_per_index is not None
+              and existing.get("backoff_limit_per_index") is None
+          ):
+            existing["backoff_limit_per_index"] = backoff_limit_per_index
+          if max_slice_restarts and not existing.get("max_slice_restarts"):
+            existing["max_slice_restarts"] = max_slice_restarts
+          if host_network:
+            existing["host_network"] = True
+          if env_map:
+            existing.setdefault("env", {}).update(env_map)
+          for c_rec in all_containers_summary:
+            if c_rec not in existing.get("containers", []):
+              existing.setdefault("containers", []).append(c_rec)
+          for sc in native_sidecars:
+            if sc not in existing.get("native_sidecars", []):
+              existing.setdefault("native_sidecars", []).append(sc)
+          for fk, fvals in extracted_flags.items():
+            for fv in fvals:
+              if fv not in existing.setdefault(
+                  "extracted_flags", {}
+              ).setdefault(fk, []):
+                existing["extracted_flags"][fk].append(fv)
+          for coll in shared_prom_collisions:
+            if coll not in existing.setdefault("_prom_collisions", []):
+              existing["_prom_collisions"].append(coll)
+          if wl_exit is not None:
+            existing["workload_container_exit_code"] = wl_exit
+          if infra_fails:
+            existing["worker_rm_proxy_failures"] = (
+                existing.get("worker_rm_proxy_failures", 0) + infra_fails
+            )
+          if entry_expired:
+            existing["audit_only_logs_expired"] = True
+          if res_proj and not existing.get("project_id"):
+            existing["project_id"] = res_proj
           merged = True
         break
 
     if not merged:
-      raw_runs.append({
+      run_doc: dict[str, Any] = {
           "jobset_name": jobset_name,
           "created_at": ts,
           "created_pdt": format_pdt(ts),
@@ -316,11 +659,33 @@ def recover_specs_from_audit_entries(
           "excluded_pools_count": len(excluded_pools),
           "partition_state_pin": partition_states or ["HEALTHY", "DEGRADED"],
           "pins_healthy_only": pins_healthy_only,
+          "host_network": host_network,
           "image": image,
           "command": command_str,
           "env": env_map,
+          "containers": all_containers_summary,
+          "native_sidecars": native_sidecars,
+          "extracted_flags": extracted_flags,
           "child_jobs_count": 1,
-      })
+          "_prom_collisions": list(shared_prom_collisions),
+      }
+      if res_proj:
+        run_doc["project_id"] = res_proj
+      if wl_exit is not None:
+        run_doc["workload_container_exit_code"] = wl_exit
+      if infra_fails:
+        run_doc["worker_rm_proxy_failures"] = infra_fails
+      if entry_expired:
+        run_doc["audit_only_logs_expired"] = True
+      if failure_policy is not None:
+        run_doc["failure_policy"] = failure_policy
+      if backoff_limit is not None:
+        run_doc["backoff_limit"] = backoff_limit
+      if backoff_limit_per_index is not None:
+        run_doc["backoff_limit_per_index"] = backoff_limit_per_index
+      if max_slice_restarts:
+        run_doc["max_slice_restarts"] = max_slice_restarts
+      raw_runs.append(run_doc)
 
   # Disambiguate recreated runs that share a jobset_name
   name_totals: dict[str, int] = {}
@@ -339,20 +704,33 @@ def recover_specs_from_audit_entries(
       run["run_id"] = f"{jname} ({suffix})"
     else:
       run["run_id"] = jname
+    run["config_anomalies"] = _detect_run_config_anomalies(
+        run,
+        workload_prefix=clean_prefix,
+        project_id=run.get("project_id") or project_id,
+    )
+    run.pop("_prom_collisions", None)
 
   exclusion_counts = {
       run["run_id"]: run["excluded_pools_count"] for run in raw_runs
   }
+  config_anomalies_by_run = {
+      run["run_id"]: run["config_anomalies"]
+      for run in raw_runs
+      if run["config_anomalies"]
+  }
   distinct_lists = {tuple(sorted(run["excluded_pools"])) for run in raw_runs}
   drift = len(distinct_lists) > 1
 
-  return {
+  result_payload: dict[str, Any] = {
       "runs_recovered": len(raw_runs),
       "runs": raw_runs,
       "exclusion_counts_by_run": exclusion_counts,
       "exclusion_list_drift": drift,
       "pins_healthy_only": any(run["pins_healthy_only"] for run in raw_runs),
+      "config_anomalies_by_run": config_anomalies_by_run,
   }
+  return result_payload
 
 
 def group_scheduled_events_by_pool(
@@ -363,6 +741,7 @@ def group_scheduled_events_by_pool(
     runs_spec: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
   """Groups Kubernetes `Scheduled` events by `(run_id, node_pool)`."""
+  clean_prefix = _clean_prefix(workload_prefix)
   suspect_set = set(suspect_pools or [])
   pools_by_run: dict[str, dict[str, int]] = {}
   suspect_hits_by_run: dict[str, dict[str, int]] = {}
@@ -382,10 +761,10 @@ def group_scheduled_events_by_pool(
       if not pod_name:
         pod_name = match.group("pod")
       node_name = match.group("node")
-    if not pod_name or not pod_name.startswith(workload_prefix):
+    if not pod_name or not pod_name.startswith(clean_prefix):
       continue
 
-    base_jobset = _extract_jobset_name(pod_name, workload_prefix)
+    base_jobset = _extract_jobset_name(pod_name, clean_prefix)
     run_id = base_jobset
     ev_ts = ev.get("timestamp", "")
 
@@ -449,6 +828,10 @@ def decode_tas_messages(
           "needed_amount": int(qm.group("needed_amount")),
           "message": msg,
       }
+      if qm.group("pod_set"):
+        rec["pod_set"] = qm.group("pod_set")
+      if qm.group("needed_unit"):
+        rec["needed_unit"] = qm.group("needed_unit")
       quota_messages.append(rec)
       history.append(rec)
 
@@ -851,18 +1234,112 @@ def evaluate_failure_observability(
   }
 
 
+def analyze_controller_logs(
+    entries: list[dict[str, Any]],
+    workload_prefix: str,
+) -> dict[str, Any]:
+  """Analyzes jobset-system, lws-system, and kueue-system controller logs."""
+  clean_prefix = _clean_prefix(workload_prefix)
+  name_length_errors: list[str] = []
+  webhook_errors: list[str] = []
+  sample_messages: list[str] = []
+
+  for entry in entries:
+    msg = (
+        entry.get("textPayload")
+        or (entry.get("jsonPayload") or {}).get("message", "")
+        or ""
+    )
+    if not msg or (clean_prefix and clean_prefix not in msg):
+      continue
+    if len(sample_messages) < 5 and msg not in sample_messages:
+      sample_messages.append(msg[:300])
+    lower_msg = msg.lower()
+    if (
+        "no more than 63 characters" in lower_msg
+        or "must be no more than" in lower_msg
+        or "dns-1035" in lower_msg
+        or "dns-1123" in lower_msg
+        or "name is too long" in lower_msg
+    ):
+      name_length_errors.append(msg[:300])
+    elif (
+        "webhook" in lower_msg
+        or "forbidden" in lower_msg
+        or "invalid value" in lower_msg
+    ):
+      webhook_errors.append(msg[:300])
+
+  return {
+      "controller_logs_examined": len(entries),
+      "forever_suspended_name_too_long": bool(name_length_errors),
+      "name_length_errors_count": len(name_length_errors),
+      "webhook_errors_count": len(webhook_errors),
+      "sample_controller_messages": sample_messages,
+  }
+
+
+def discover_neighbor_workloads(
+    entries: list[dict[str, Any]],
+    workload_prefix: str,
+    namespace: str = "default",
+) -> dict[str, Any]:
+  """Identifies co-tenant pods and containers sharing the workload's nodes."""
+  clean_prefix = _clean_prefix(workload_prefix)
+  own_containers: dict[str, int] = {}
+  neighbor_containers: dict[str, int] = {}
+  neighbor_workloads: set[str] = set()
+
+  for entry in entries:
+    res_labels = (entry.get("resource") or {}).get("labels") or {}
+    labels = entry.get("labels") or {}
+    ns = res_labels.get("namespace_name", "") or "default"
+    pod = res_labels.get("pod_name", "")
+    container = res_labels.get("container_name", "")
+    if not pod:
+      continue
+    key = f"{ns}/{pod}/{container}"
+    is_own = (
+        ns == namespace and bool(clean_prefix) and pod.startswith(clean_prefix)
+    )
+    if is_own:
+      own_containers[key] = own_containers.get(key, 0) + 1
+    else:
+      neighbor_containers[key] = neighbor_containers.get(key, 0) + 1
+      owner = (
+          labels.get("k8s-pod/jobset_sigs_k8s_io/jobset-name")
+          or labels.get("k8s-pod/leaderworkerset_sigs_k8s_io/name")
+          or labels.get("k8s-pod/leaderworkerset_sigs_k8s_io/lws-name")
+          or labels.get("k8s-pod/batch_kubernetes_io/job-name")
+          or f"{ns}/{pod}"
+      )
+      neighbor_workloads.add(owner)
+
+  return {
+      "own_pod_containers_count": len(own_containers),
+      "neighbor_pod_containers_count": len(neighbor_containers),
+      "neighbor_workloads": sorted(neighbor_workloads),
+      "own_pod_containers": own_containers,
+      "neighbor_pod_containers": neighbor_containers,
+  }
+
+
 def classify_runs_and_timeline(
     workload_prefix: str,
     audit_entries: list[dict[str, Any]],
     event_entries: list[dict[str, Any]],
     suspect_pools: list[str] | None = None,
+    controller_entries: list[dict[str, Any]] | None = None,
+    neighbor_entries: list[dict[str, Any]] | None = None,
+    namespace: str = "default",
 ) -> dict[str, Any]:
   """Combines audit specs, Scheduled events, and TAS/JobSet events per run."""
-  recovered = recover_specs_from_audit_entries(audit_entries, workload_prefix)
+  clean_prefix = _clean_prefix(workload_prefix)
+  recovered = recover_specs_from_audit_entries(audit_entries, clean_prefix)
   runs = recovered["runs"]
   sched = group_scheduled_events_by_pool(
       event_entries,
-      workload_prefix,
+      clean_prefix,
       suspect_pools=suspect_pools,
       runs_spec=runs,
   )
@@ -873,6 +1350,8 @@ def classify_runs_and_timeline(
   run_records: list[dict[str, Any]] = []
   started_count = 0
   unscheduled_count = 0
+  startup_failed_count = 0
+  admitted_not_placed_count = 0
 
   for run in runs:
     rid = run["run_id"]
@@ -881,57 +1360,126 @@ def classify_runs_and_timeline(
     suspect_map = sched["suspect_pool_hits"].get(rid, {})
     placed_pods = sum(pools_map.values())
 
-    # Determine outcome
-    if placed_pods > 0:
+    tas_reason = ""
+    startup_failure_reasons: list[str] = []
+    admitted_evidence = False
+    crashed_after_placement = False
+
+    for ev in sorted_events:
+      payload = ev.get("jsonPayload") or ev
+      reason = str(payload.get("reason") or "")
+      msg = str(payload.get("message") or "")
+      obj = payload.get("involvedObject") or {}
+      obj_name = str(obj.get("name") or "")
+      if jname in obj_name or jname in msg:
+        if "allows to fit only" in msg:
+          tas_reason = msg
+        if "Aborting the coordinator" in msg or "BackoffLimitExceeded" in msg:
+          crashed_after_placement = True
+        if reason in (
+            "ErrImagePull",
+            "ImagePullBackOff",
+            "FailedMount",
+            "BackOff",
+        ) or (
+            reason == "Failed"
+            and (
+                "pull" in msg.lower()
+                or "image" in msg.lower()
+                or "init:" in msg.lower()
+                or "mount" in msg.lower()
+            )
+        ):
+          admitted_evidence = True
+          entry_txt = f"[{reason}] {msg[:200]}"
+          if entry_txt not in startup_failure_reasons:
+            startup_failure_reasons.append(entry_txt)
+        elif reason in (
+            "Pulled",
+            "Pulling",
+            "Created",
+            "Started",
+            "SuccessfulCreate",
+            "Admitted",
+        ) or (
+            reason == "QuotaReserved"
+            and "quota reserved" in msg.lower()
+            and "couldn't" not in msg.lower()
+        ):
+          admitted_evidence = True
+
+    if placed_pods > 0 or crashed_after_placement:
       started_count += 1
       outcome = "PLACED_THEN_CRASHED"
+    elif startup_failure_reasons:
+      startup_failed_count += 1
+      outcome = "ADMITTED_STARTUP_FAILED"
+    elif admitted_evidence:
+      admitted_not_placed_count += 1
+      outcome = "ADMITTED_NOT_PLACED"
     else:
       unscheduled_count += 1
       outcome = "NEVER_ADMITTED"
 
-    # Find matching TAS message for this run if unscheduled
-    tas_reason = ""
-    for ev in sorted_events:
-      payload = ev.get("jsonPayload") or ev
-      msg = payload.get("message", "")
-      obj = payload.get("involvedObject") or {}
-      obj_name = obj.get("name", "")
-      if jname in obj_name or jname in msg:
-        if "allows to fit only" in msg:
-          tas_reason = msg
-        elif "Aborting the coordinator" in msg or "BackoffLimitExceeded" in msg:
-          outcome = "PLACED_THEN_CRASHED"
-
-    run_records.append({
+    rec_item: dict[str, Any] = {
         **run,
         "placed_pods": placed_pods,
         "placed_pools": pools_map,
         "suspect_pool_pods": suspect_map,
         "outcome": outcome,
         "tas_message": tas_reason,
-    })
+    }
+    if startup_failure_reasons:
+      rec_item["startup_failure_reasons"] = startup_failure_reasons
+    run_records.append(rec_item)
 
+  admitted_runs_total = (
+      started_count + startup_failed_count + admitted_not_placed_count
+  )
   if not run_records:
     overall_state = "WORKLOAD_NOT_FOUND"
-  elif started_count > 0 and unscheduled_count > 0:
+  elif (
+      started_count > 0
+      or startup_failed_count > 0
+      or admitted_not_placed_count > 0
+  ) and unscheduled_count > 0:
     overall_state = "MIXED_UNSCHEDULED_AND_CRASHED"
+  elif startup_failed_count > 0 and started_count == 0:
+    overall_state = "ADMITTED_STARTUP_FAILED"
+  elif admitted_not_placed_count > 0 and started_count == 0:
+    overall_state = "ADMITTED_NOT_PLACED"
   elif started_count > 0:
     overall_state = "PLACED_THEN_CRASHED"
   else:
     overall_state = "NEVER_ADMITTED"
 
-  return {
+  result: dict[str, Any] = {
       "workload_state": overall_state,
       "total_runs": len(run_records),
       "runs_classified": len(run_records),
       "started_runs": started_count,
-      "admitted_runs": started_count,
+      "admitted_runs": admitted_runs_total,
+      "admitted_not_placed_runs": admitted_not_placed_count,
+      "startup_failed_runs": startup_failed_count,
       "unscheduled_runs": unscheduled_count,
       "pending_runs": unscheduled_count,
       "run_names": [run["run_id"] for run in run_records],
       "runs": run_records,
       "tas_summary": {k: v for k, v in tas.items() if k != "history"},
   }
+  if controller_entries is not None:
+    ctrl_summary = analyze_controller_logs(controller_entries, clean_prefix)
+    result["controller_summary"] = ctrl_summary
+    if (
+        overall_state in ("WORKLOAD_NOT_FOUND", "NEVER_ADMITTED")
+        and ctrl_summary["forever_suspended_name_too_long"]
+    ):
+      result["workload_state"] = "NEVER_ADMITTED"
+  if neighbor_entries is not None:
+    result["neighbors_summary"] = discover_neighbor_workloads(
+        neighbor_entries, clean_prefix, namespace=namespace
+    )
+  return result
 
 
 def _load_or_query_audit(args: argparse.Namespace) -> list[dict[str, Any]]:
@@ -951,10 +1499,13 @@ def _load_or_query_audit(args: argparse.Namespace) -> list[dict[str, Any]]:
       else ""
   )
   t_str = (" AND " + " AND ".join(time_clauses)) if time_clauses else ""
+  clean_prefix = _clean_prefix(args.workload_prefix)
   q = (
       'logName:"cloudaudit.googleapis.com%2Factivity" AND '
-      'protoPayload.methodName="io.k8s.batch.v1.jobs.create" AND '
-      f'protoPayload.resourceName:"{args.workload_prefix}"'
+      '(protoPayload.methodName="io.k8s.batch.v1.jobs.create" OR '
+      'protoPayload.methodName:"jobsets.create" OR '
+      'protoPayload.methodName:"pathwaysjobs.create") AND '
+      f'protoPayload.resourceName:"{clean_prefix}"'
       f"{ns_clause}{t_str}"
   )
   return _fetch_logging_json(args.project_id, q, limit=500, order="asc")
@@ -977,12 +1528,40 @@ def _load_or_query_events(args: argparse.Namespace) -> list[dict[str, Any]]:
       else ""
   )
   t_str = (" AND " + " AND ".join(time_clauses)) if time_clauses else ""
+  clean_prefix = _clean_prefix(args.workload_prefix)
   q = (
       'resource.type="k8s_cluster" AND '
-      f'jsonPayload.involvedObject.name:"{args.workload_prefix}"'
+      f'jsonPayload.involvedObject.name:"{clean_prefix}"'
       f"{ns_clause}{t_str}"
   )
   return _fetch_logging_json(args.project_id, q, limit=2000, order="asc")
+
+
+def _load_or_query_controller_logs(
+    args: argparse.Namespace,
+) -> list[dict[str, Any]]:
+  """Queries jobset-system, lws-system, and kueue-system controller logs."""
+  clean_prefix = _clean_prefix(args.workload_prefix)
+  time_clauses = []
+  if vars(args).get("start", ""):
+    time_clauses.append(f'timestamp>="{args.start}"')
+  if vars(args).get("end", ""):
+    time_clauses.append(f'timestamp<="{args.end}"')
+  cluster_clause = (
+      f' AND resource.labels.cluster_name="{args.cluster_name}"'
+      if vars(args).get("cluster_name", "")
+      else ""
+  )
+  t_str = (" AND " + " AND ".join(time_clauses)) if time_clauses else ""
+  q = (
+      'resource.type="k8s_container"'
+      f"{cluster_clause} AND "
+      "resource.labels.namespace_name=("
+      '"jobset-system" OR "lws-system" OR "kueue-system") AND '
+      f'(textPayload:"{clean_prefix}" OR jsonPayload.message:"{clean_prefix}")'
+      f"{t_str}"
+  )
+  return _fetch_logging_json(args.project_id, q, limit=500, order="asc")
 
 
 def _add_common_args(sub: argparse.ArgumentParser) -> None:
@@ -996,6 +1575,7 @@ def _add_common_args(sub: argparse.ArgumentParser) -> None:
   sub.add_argument("--audit_file", default="")
   sub.add_argument("--events_file", default="")
   sub.add_argument("--output_file", default="")
+  sub.add_argument("--max_concurrent_workers", type=int, default=8)
 
 
 def main() -> None:
@@ -1007,6 +1587,14 @@ def main() -> None:
   # 0. classify-workload-state
   p_cls = subparsers.add_parser("classify-workload-state")
   _add_common_args(p_cls)
+  p_cls.add_argument(
+      "--include_controller_logs",
+      default="false",
+      help=(
+          "If true, concurrently query jobset-system/lws-system/kueue-system "
+          "controller logs."
+      ),
+  )
 
   # 1. list-jobset-runs
   p_list = subparsers.add_parser("list-jobset-runs")
@@ -1059,12 +1647,41 @@ def main() -> None:
   p_obs.add_argument("--known_bug_signature", default="")
 
   args = parser.parse_args()
+  workers = max(1, int(args.max_concurrent_workers or 8))
 
+  try:
+    _dispatch(args, workers)
+  except log_query.LoggingQueryError as exc:
+    log_query.fail(exc, context=f"workload_run_forensics {args.subcommand}")
+
+
+def _dispatch(args: argparse.Namespace, workers: int) -> None:
+  """Executes the chosen forensics subcommand."""
   if args.subcommand in ("classify-workload-state", "list-jobset-runs"):
-    audit_entries = _load_or_query_audit(args)
-    event_entries = _load_or_query_events(args)
+    include_ctrl = str(
+        vars(args).get("include_controller_logs", "false")
+    ).lower() in ("true", "1", "yes")
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(3, workers)
+    ) as pool:
+      f_aud = pool.submit(_load_or_query_audit, args)
+      f_ev = pool.submit(_load_or_query_events, args)
+      f_ctrl = (
+          pool.submit(_load_or_query_controller_logs, args)
+          if include_ctrl
+          else None
+      )
+      audit_entries = f_aud.result()
+      event_entries = f_ev.result()
+      ctrl_entries: list[dict[str, Any]] | None = (
+          f_ctrl.result() if f_ctrl is not None else None
+      )
     res = classify_runs_and_timeline(
-        args.workload_prefix, audit_entries, event_entries
+        args.workload_prefix,
+        audit_entries,
+        event_entries,
+        controller_entries=ctrl_entries,
+        namespace=args.namespace,
     )
     if args.subcommand == "classify-workload-state":
       fields = [
@@ -1088,33 +1705,44 @@ def main() -> None:
 
   elif args.subcommand == "recover-jobset-spec":
     audit_entries = _load_or_query_audit(args)
-    res = recover_specs_from_audit_entries(audit_entries, args.workload_prefix)
+    res = recover_specs_from_audit_entries(
+        audit_entries,
+        args.workload_prefix,
+        project_id=args.project_id,
+    )
     fields = [
         "runs_recovered",
         "exclusion_counts_by_run",
         "exclusion_list_drift",
         "pins_healthy_only",
+        "config_anomalies_by_run",
         "output_file",
     ]
     out = args.output_file or "scratch/recovered_jobset_specs.json"
     _write_output_and_summary(res, fields, out)
 
   elif args.subcommand == "scheduled-events-by-pool":
-    audit_entries = (
-        _load_or_query_audit(args) if vars(args).get("audit_file", "") else []
-    )
+    has_audit_file = bool(vars(args).get("audit_file", ""))
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(2, workers)
+    ) as pool:
+      f_aud = (
+          pool.submit(_load_or_query_audit, args) if has_audit_file else None
+      )
+      f_ev = pool.submit(_load_or_query_events, args)
+      audit_entries = f_aud.result() if f_aud is not None else []
+      event_entries = f_ev.result()
     runs_spec = None
     if audit_entries:
       runs_spec = recover_specs_from_audit_entries(
-          audit_entries, args.workload_prefix
+          audit_entries, _clean_prefix(args.workload_prefix)
       )["runs"]
-    event_entries = _load_or_query_events(args)
     suspect = [
         pool.strip() for pool in args.suspect_pools.split(",") if pool.strip()
     ]
     res = group_scheduled_events_by_pool(
         event_entries,
-        args.workload_prefix,
+        _clean_prefix(args.workload_prefix),
         cluster_name=args.cluster_name,
         suspect_pools=suspect,
         runs_spec=runs_spec,
@@ -1180,10 +1808,16 @@ def main() -> None:
       try:
         audit_entries = _load_or_query_audit(args)
         rec = recover_specs_from_audit_entries(
-            audit_entries, args.workload_prefix
+            audit_entries, _clean_prefix(args.workload_prefix)
         )
         rec_runs = rec.get("runs", [])
-      except (OSError, RuntimeError, ValueError, KeyError):
+      except (
+          OSError,
+          RuntimeError,
+          ValueError,
+          KeyError,
+          log_query.LoggingQueryError,
+      ):
         rec_runs = []
       if rec_runs:
         excl_lists: list[list[str]] = [
@@ -1220,33 +1854,56 @@ def main() -> None:
     _write_output_and_summary(res, fields, out)
 
   elif args.subcommand == "check-failure-observability":
-    audit_entries = _load_or_query_audit(args)
-    recovered = recover_specs_from_audit_entries(
-        audit_entries, args.workload_prefix
-    )
-    spec_data = recovered["runs"][-1] if recovered["runs"] else {}
-
-    log_lines: list[str] = []
-    if args.logs_file and os.path.exists(args.logs_file):
+    has_logs_file = bool(args.logs_file and os.path.exists(args.logs_file))
+    if has_logs_file:
+      audit_entries = _load_or_query_audit(args)
       with open(args.logs_file, "r", encoding="utf-8") as fh:
         log_lines = fh.read().splitlines()
     else:
-      try:
-        entries = _fetch_logging_json(
-            args.project_id,
-            'resource.type="k8s_container" AND '
-            f'resource.labels.pod_name:"{args.workload_prefix}"',
-            limit=200,
-            order="desc",
-        )
+      clauses = ['resource.type="k8s_container"']
+      if vars(args).get("cluster_name", ""):
+        clauses.append(f'resource.labels.cluster_name="{args.cluster_name}"')
+      if vars(args).get("namespace", ""):
+        clauses.append(f'resource.labels.namespace_name="{args.namespace}"')
+      clean_prefix = _clean_prefix(args.workload_prefix)
+      clauses.append(f'resource.labels.pod_name:"{clean_prefix}"')
+      if vars(args).get("start", ""):
+        clauses.append(f'timestamp>="{args.start}"')
+      if vars(args).get("end", ""):
+        clauses.append(f'timestamp<="{args.end}"')
+      log_filter = " AND ".join(clauses)
+
+      def _query_logs() -> list[str]:
+        try:
+          entries = _fetch_logging_json(
+              args.project_id,
+              log_filter,
+              limit=200,
+              order="desc",
+          )
+        except (RuntimeError, log_query.LoggingQueryError):
+          return []
+        lines_out: list[str] = []
         for entry in entries:
           txt = entry.get("textPayload") or json.dumps(
               entry.get("jsonPayload") or {}
           )
           if txt:
-            log_lines.append(txt)
-      except RuntimeError:
-        log_lines = []
+            lines_out.append(txt)
+        return lines_out
+
+      with concurrent.futures.ThreadPoolExecutor(
+          max_workers=min(2, workers)
+      ) as pool:
+        f_aud = pool.submit(_load_or_query_audit, args)
+        f_logs = pool.submit(_query_logs)
+        audit_entries = f_aud.result()
+        log_lines = f_logs.result()
+
+    recovered = recover_specs_from_audit_entries(
+        audit_entries, args.workload_prefix
+    )
+    spec_data = recovered["runs"][-1] if recovered["runs"] else {}
 
     res = evaluate_failure_observability(
         spec_data=spec_data,

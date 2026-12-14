@@ -30,7 +30,7 @@ def convert_triage_to_findings(
     triage_data: Raw triage state dictionary produced by /troubleshoot.
     case_id: Support case identifier.
     storage_key: Optional storage key override; defaults to case_id when None.
-    issue_id: Optional partner issue ID; recorded as None when
+    issue_id: Optional partner issue tracker issue ID; recorded as None when
       omitted.
     bucket: Optional target GCS bucket override; resolved via fio.gcs_bucket
       when None.
@@ -398,7 +398,7 @@ def main() -> None:
       help="Storage key override (defaults to case_id)",
   )
   parser.add_argument(
-      "--issue_id", default=None, help="Partner Issue ID"
+      "--issue_id", default=None, help="partner issue tracker Issue ID"
   )
   parser.add_argument("--bucket", default=None, help="Target GCS bucket name")
   parser.add_argument(

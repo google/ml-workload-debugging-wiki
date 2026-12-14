@@ -105,7 +105,7 @@ def compute_stats(values: list[float]) -> dict[str, float]:
   """Computes robust statistics (min, max, mean, median, stddev, IQR, MAD)."""
   if not values:
     return {
-        "count": 0.0,
+        "count": 0,
         "min": 0.0,
         "max": 0.0,
         "mean": 0.0,
@@ -133,7 +133,7 @@ def compute_stats(values: list[float]) -> dict[str, float]:
   mad_val = compute_median(abs_devs)
 
   return {
-      "count": float(n),
+      "count": n,
       "min": min_val,
       "max": max_val,
       "mean": mean_val,

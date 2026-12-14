@@ -258,12 +258,13 @@ def wait_for_conversation(
     TimeoutError: If the conversation did not settle within timeout_seconds.
   """
   home = os.path.expanduser("~")
-  transcript_base = os.environ.get(
-      "AGENT_BRAIN_DIR",
-      os.path.join(home, ".gemini", "brain"),
+  brain_dir = os.environ.get("AGENT_BRAIN_DIR") or (
+      os.path.join(home, ".gemini", "brain")
+      if os.path.isdir(os.path.join(home, ".gemini", "brain"))
+      else os.path.join(home, ".gemini", "agent", "brain")
   )
   transcript_path = os.path.join(
-      transcript_base,
+      brain_dir,
       conv_id,
       ".system_generated",
       "logs",
@@ -581,9 +582,7 @@ class AntigravityDispatch(Dispatch):
           file=sys.stderr,
       )
     agent_json = get_agent_json_path(target_dir, profile)
-    config = build_local_agent_config(
-        agent_json, model, policies=policies
-    )
+    config = build_local_agent_config(agent_json, model, policies=policies)
     if config is None:
       raise RuntimeError("could not build a LocalAgentConfig")
     return execute_sdk_conversation(config, prompt)
@@ -683,7 +682,7 @@ class ClaudeDispatch(Dispatch):
       raise RuntimeError(f"Unexpected claude response shape: {type(payload)}")
     if payload.get("is_error") or payload.get("api_error_status"):
       raise RuntimeError(
-          f"claude returned an error (api_error_status="
+          "claude returned an error (api_error_status="
           f"{payload.get('api_error_status')}): "
           f"{str(payload.get('result'))[:300]}"
       )

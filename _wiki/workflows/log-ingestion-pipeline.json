@@ -5,10 +5,11 @@
   "internal_only": false,
   "tags": [
     "triage",
+    "pathways",
     "analysis"
   ],
   "created": "2026-07-24",
-  "updated": "2026-09-18",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],
@@ -19,8 +20,12 @@
     "next_steps_recommended"
   ],
   "steps": [
+    "[[validate-workload]]",
     "[[lookup-workload-timestamps]]",
     "[[query-workload-logs]]"
   ],
-  "step_notes": {}
+  "step_notes": {
+    "validate-workload": "Confirm log retention and IAM access before pulling logs; if `PERMISSION_DENIED` (exit 77), report missing `roles/logging.viewer` / `logging.logViews.access` and fall back to public Cloud Monitoring; if >30d (`INITIALIZED_AUDIT_ONLY_LOGS_EXPIRED`), use 400-day `cloudaudit` + Artifact Registry checks.",
+    "lookup-workload-timestamps": "Discover ALL restart attempts across the full workload lifespan (`restart_attempt=-1`, concurrent per-attempt probes, and 400-day `cloudaudit` fallback) rather than truncating at Attempt 0 or assuming 180d freshness."
+  }
 }

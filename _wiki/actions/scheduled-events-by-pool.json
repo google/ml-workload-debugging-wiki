@@ -5,18 +5,19 @@
   "internal_only": false,
   "tags": [
     "tpu",
+    "pathways",
     "gke",
     "kueue",
     "scheduling",
     "triage"
   ],
   "created": "2026-10-06",
-  "updated": "2026-10-06",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],
   "execution_mode": "command",
-  "instruction": "python3 tools/scripts/workload_run_forensics.py scheduled-events-by-pool --workload_prefix=${workload_prefix} --project_id=${project_id} --cluster_name=${cluster_name} --namespace=${namespace} --start=\"${start}\" --end=\"${end}\" --suspect_pools=\"${suspect_pools}\" --audit_file=\"${audit_file}\" --events_file=\"${events_file}\" --output_file=\"${output_file}\"",
+  "instruction": "python3 tools/scripts/workload_run_forensics.py scheduled-events-by-pool --workload_prefix=${workload_prefix} --project_id=${project_id} --cluster_name=${cluster_name} --namespace=${namespace} --start=\"${start}\" --end=\"${end}\" --suspect_pools=\"${suspect_pools}\" --max_concurrent_workers=${max_concurrent_workers} --audit_file=\"${audit_file}\" --events_file=\"${events_file}\" --output_file=\"${output_file}\"",
   "summary_fields": [
     "runs_with_scheduled_pods",
     "pools_by_run",
@@ -72,6 +73,11 @@
       "type": "string",
       "default": "scratch/scheduled_events_by_pool.json",
       "description": "Output JSON path under scratch/."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for parallel Cloud Logging queries."
     }
   }
 }

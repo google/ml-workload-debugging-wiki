@@ -2607,6 +2607,10 @@ def check_test_fixture_references(wiki_dir: str, issues: list[str]) -> None:
     d = os.path.join(wiki_dir, sub)
     if os.path.isdir(d):
       known |= {f[:-5] for f in os.listdir(d) if f.endswith(".json")}
+  for sub in ("symptoms", "playbooks", "concepts", "tools", "entities"):
+    d = os.path.join(wiki_dir, sub)
+    if os.path.isdir(d):
+      known |= {f[:-3] for f in os.listdir(d) if f.endswith(".md")}
 
   for case in sorted(os.listdir(cases_dir)):
     sol = os.path.join(cases_dir, case, "solution.json")

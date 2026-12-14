@@ -19,10 +19,10 @@ strong indicator of a hang or severe slowdown.
 ## Example Error Message/Log
 
 ```
-[chip_TC0]: Wait timeout on sflag {[#allocation33477]} 'sparse-core-wait' for value {1} after 60000 milliseconds, latest value seen {0}, hlo: all-reduce.1418.cloned.1.call-done
+[v9.5x15x3_TC0]: Wait timeout on sflag {[#allocation33477]} 'sparse-core-wait' for value {1} after 60000 milliseconds, latest value seen {0}, hlo: all-reduce.1418.cloned.1.call-done
 ```
 
-*   `chip_TC0`: Represents the chip location in the ICI topology (5x15x3)
+*   `v9.5x15x3_TC0`: Represents the chip location in the ICI topology (5x15x3)
     and TensorCore 0.
 *   `sparse-core-wait`: The name or context of the wait operation.
 
@@ -74,7 +74,7 @@ timeout, the TPU runtime logs a fatal error citing the specific sequencer core
 and program counter (`tag:pc`):
 
 ```
-0x0x0_SC0: [Physical location: worker-cell:pe0:0] generic::internal: Program or fatal error occurred; computation may be invalid: Assertion args: INTERNAL: Accelerator device halted prematurely, perhaps due to an on-device check-failure. Node 0 halted unexpectedly at tag:pc SparseCoreSequencer:0:0xf2 (from SparseCoreSequencer:0:0x132): Sflag wait timeout on op {sc_tpu.dma_wait sflag(%alloca_1 : memref<1xi32, #sc_tpu.memory_space<sflag>>) [%c0] granules(%c16)} after 1 milliseconds.
+0x0x0_SC0: [Physical location: pazw15:pe0:0] generic::internal: Program or fatal error occurred; computation may be invalid: Assertion args: INTERNAL: Accelerator device halted prematurely, perhaps due to an on-device check-failure. Node 0 halted unexpectedly at tag:pc SparseCoreSequencer:0:0xf2 (from SparseCoreSequencer:0:0x132): Sflag wait timeout on op {sc_tpu.dma_wait sflag(%alloca_1 : memref<1xi32, #sc_tpu.memory_space<sflag>>) [%c0] granules(%c16)} after 1 milliseconds.
 ```
 
 Similarly, LLO bounds checker assertions halt the sequencer when memory

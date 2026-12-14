@@ -8,14 +8,22 @@ timelines.
 import argparse
 from concurrent import futures
 import datetime
+import importlib
 import json
 import os
 import subprocess
 import sys
 from typing import Any
 
-import log_query
-import pull_and_format_logs
+if __package__:
+  log_query = importlib.import_module(".log_query", __package__)
+  pull_and_format_logs = importlib.import_module(
+      ".pull_and_format_logs", __package__
+  )
+else:
+  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+  log_query = importlib.import_module("log_query")
+  pull_and_format_logs = importlib.import_module("pull_and_format_logs")
 
 
 def extract_timeline(
@@ -23,8 +31,8 @@ def extract_timeline(
     start: str,
     end: str,
     project: str,
-    cluster: str,
-    location: str,
+    cluster: str | None,
+    location: str | None,
     namespace: str,
     max_workers: int,
 ) -> list[dict[str, Any]]:
@@ -44,31 +52,65 @@ def extract_timeline(
     List of deduplicated timeline events.
   """
   execute_logging_query = pull_and_format_logs.execute_logging_query
+  _, clean_workload = log_query.parse_workload_spec(workload)
+  selector, _ = log_query.choose_workload_selector(
+      project,
+      clean_workload,
+      start,
+      end,
+      cluster=cluster,
+      namespace=namespace,
+  )
 
-  head_query = (
+  loc_clause = f'AND resource.labels.location="{location}" ' if location else ""
+  cluster_clause = (
+      f'AND resource.labels.cluster_name="{cluster}" ' if cluster else ""
+  )
+  ns_clause = (
+      f'AND resource.labels.namespace_name="{namespace}" ' if namespace else ""
+  )
+  common_container = (
       'resource.type="k8s_container" '
       f'AND resource.labels.project_id="{project}" '
-      f'AND resource.labels.location="{location}" '
-      f'AND resource.labels.cluster_name="{cluster}" '
-      f'AND resource.labels.namespace_name="{namespace}" '
-      f'AND labels."k8s-pod/jobset_sigs_k8s_io/jobset-name"="{workload}" '
-      'AND resource.labels.pod_name:"pathways-head" '
+      f"{loc_clause}{cluster_clause}{ns_clause}"
+      f"AND {selector} "
+  )
+
+  head_query = (
+      f"{common_container}"
+      'AND (resource.labels.pod_name:"pathways-head" '
+      f'OR resource.labels.pod_name="{clean_workload}-0") '
       'AND textPayload:"Logging before InitGoogle() is written to" '
       f'AND timestamp >= "{start}" AND timestamp <= "{end}"'
   )
   worker_query = (
-      'resource.type="k8s_container" '
-      f'AND resource.labels.project_id="{project}" '
-      f'AND resource.labels.location="{location}" '
-      f'AND resource.labels.cluster_name="{cluster}" '
-      f'AND resource.labels.namespace_name="{namespace}" '
-      f'AND labels."k8s-pod/jobset_sigs_k8s_io/jobset-name"="{workload}" '
+      f"{common_container}"
       'AND resource.labels.pod_name:"-0-0-" '
       'AND textPayload:"Logging before InitGoogle() is written to" '
       f'AND timestamp >= "{start}" AND timestamp <= "{end}"'
   )
+  hang_query = (
+      'resource.type="k8s_container" '
+      f"{loc_clause}{cluster_clause}{ns_clause}"
+      f'AND resource.labels.pod_name:"{clean_workload}-" '
+      'AND (textPayload:"Megascale detects a hang" OR '
+      'jsonPayload.message:"Megascale detects a hang" OR '
+      'textPayload:"Wait timeout on sflag" OR '
+      'jsonPayload.message:"Wait timeout on sflag") '
+      f'AND timestamp >= "{start}" AND timestamp <= "{end}"'
+  )
+  cluster_ev_query = (
+      'resource.type="k8s_cluster" '
+      f'AND jsonPayload.involvedObject.name:"{clean_workload}" '
+      'AND (jsonPayload.reason="QuotaReserved" OR '
+      'jsonPayload.reason="Evicted" OR jsonPayload.reason="Preempted" OR '
+      'jsonPayload.reason="BackoffLimitExceeded" OR '
+      'jsonPayload.reason="RestartJobSetFailurePolicyAction") '
+      f'AND timestamp >= "{start}" AND timestamp <= "{end}"'
+  )
 
-  with futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+  pool_workers = max(4, max_workers)
+  with futures.ThreadPoolExecutor(max_workers=pool_workers) as executor:
     head_future = executor.submit(
         execute_logging_query,
         project_id=project,
@@ -81,9 +123,23 @@ def extract_timeline(
         query_filter=worker_query,
         limit=5000,
     )
+    hang_future = executor.submit(
+        execute_logging_query,
+        project_id=project,
+        query_filter=hang_query,
+        limit=500,
+    )
+    cluster_ev_future = executor.submit(
+        execute_logging_query,
+        project_id=project,
+        query_filter=cluster_ev_query,
+        limit=1000,
+    )
 
     head_logs = head_future.result() or []
     worker_logs = worker_future.result() or []
+    hang_logs = hang_future.result() or []
+    cluster_ev_logs = cluster_ev_future.result() or []
     # The head pod is named <jobset>-pathways-head-0-0-<hash>, which
     # satisfies BOTH the "pathways-head" and "-0-0-" substring filters, so
     # every head entry appears in both result sets. Concatenating without
@@ -103,74 +159,127 @@ def extract_timeline(
       deduped.append(entry)
     logs = deduped
 
-  if not logs:
-    return []
+  timeline: list[dict[str, Any]] = []
+  if logs:
+    # Sort logs by timestamp ascending
+    logs.sort(key=lambda log_entry: log_entry.get("timestamp", ""))
 
-  # Sort logs by timestamp ascending
-  logs.sort(key=lambda log_entry: log_entry.get("timestamp", ""))
+    attempt = 1
+    current_job_name = None
+    current_head_pod = ""
+    current_worker_pod = ""
 
-  timeline = []
-  attempt = 1
+    for log in logs:
+      ts = log.get("timestamp")
+      labels = log.get("labels", {})
+      res_labels = log.get("resource", {}).get("labels", {})
+      pod_name = res_labels.get("pod_name", "")
+      job_name = (
+          labels.get("k8s-pod/jobset_sigs_k8s_io/jobset-name")
+          or labels.get("k8s-pod/leaderworkerset_sigs_k8s_io/name")
+          or labels.get("k8s-pod/job-name")
+          or clean_workload
+      )
 
-  current_job_name = None
-  current_head_pod = ""
-  current_worker_pod = ""
+      is_head = "pathways-head" in pod_name or pod_name == f"{clean_workload}-0"
+      is_worker = "-0-0-" in pod_name
 
-  for log in logs:
-    ts = log.get("timestamp")
-    labels = log.get("labels", {})
-    res_labels = log.get("resource", {}).get("labels", {})
-    pod_name = res_labels.get("pod_name", "")
-    job_name = (
-        labels.get("k8s-pod/jobset_sigs_k8s_io/jobset-name")
-        or labels.get("k8s-pod/job-name")
-        or ""
+      if is_head:
+        head_changed = pod_name != current_head_pod
+        current_head_pod = pod_name
+      else:
+        head_changed = False
+
+      if is_worker:
+        worker_changed = pod_name != current_worker_pod
+        current_worker_pod = pod_name
+      else:
+        worker_changed = False
+
+      job_changed = (
+          current_job_name is not None and job_name != current_job_name
+      )
+
+      if current_job_name is None:
+        event_type = "Initial Launch"
+        trigger_reason = "Initial Launch"
+        current_job_name = job_name
+      elif job_changed:
+        event_type = "Manual"
+        trigger_reason = "Job Name Change"
+        current_job_name = job_name
+      elif head_changed or worker_changed:
+        event_type = "Automated"
+        trigger_reason = "Pod Name Change"
+      else:
+        event_type = "In-Place"
+        trigger_reason = "In-Place Restart"
+
+      timeline.append({
+          "attempt": attempt,
+          "timestamp": ts,
+          "type": event_type,
+          "trigger_reason": trigger_reason,
+          "job_name": job_name,
+          "cpu_pathways_head_podname": current_head_pod,
+          "tpu_worker_headname": current_worker_pod,
+      })
+      attempt += 1
+
+    timeline = deduplicate_timeline(timeline)
+
+  extra_events: list[dict[str, Any]] = []
+  seen_extra: set[tuple[str, str, str]] = set()
+  for entry in hang_logs:
+    ts = entry.get("timestamp", "")
+    pod_name = ((entry.get("resource") or {}).get("labels") or {}).get(
+        "pod_name", ""
     )
-
-    is_head = "pathways-head" in pod_name
-    is_worker = "-0-0-" in pod_name
-
-    if is_head:
-      head_changed = pod_name != current_head_pod
-      current_head_pod = pod_name
-    else:
-      head_changed = False
-
-    if is_worker:
-      worker_changed = pod_name != current_worker_pod
-      current_worker_pod = pod_name
-    else:
-      worker_changed = False
-
-    job_changed = current_job_name is not None and job_name != current_job_name
-
-    if current_job_name is None:
-      event_type = "Initial Launch"
-      trigger_reason = "Initial Launch"
-      current_job_name = job_name
-    elif job_changed:
-      event_type = "Manual"
-      trigger_reason = "Job Name Change"
-      current_job_name = job_name
-    elif head_changed or worker_changed:
-      event_type = "Automated"
-      trigger_reason = "Pod Name Change"
-    else:
-      event_type = "In-Place"
-      trigger_reason = "In-Place Restart"
-
-    timeline.append({
-        "attempt": attempt,
+    msg = entry.get("textPayload") or (entry.get("jsonPayload") or {}).get(
+        "message", ""
+    )
+    sig = "Megascale Hang" if "Megascale" in msg else "Sflag Timeout"
+    k = (ts, pod_name, sig)
+    if k in seen_extra or not ts:
+      continue
+    seen_extra.add(k)
+    extra_events.append({
         "timestamp": ts,
-        "type": event_type,
-        "trigger_reason": trigger_reason,
-        "job_name": job_name,
-        "cpu_pathways_head_podname": current_head_pod,
-        "tpu_worker_headname": current_worker_pod,
+        "type": "Worker Hang",
+        "trigger_reason": sig,
+        "job_name": clean_workload,
+        "cpu_pathways_head_podname": "",
+        "tpu_worker_headname": pod_name,
+        "detail": str(msg)[:240],
     })
-    attempt += 1
 
-  return deduplicate_timeline(timeline)
+  for entry in cluster_ev_logs:
+    ts = entry.get("timestamp", "")
+    payload = entry.get("jsonPayload") or {}
+    reason = str(payload.get("reason", ""))
+    obj_name = str((payload.get("involvedObject") or {}).get("name", ""))
+    k = (ts, obj_name, reason)
+    if k in seen_extra or not ts:
+      continue
+    seen_extra.add(k)
+    ev_type = "Kueue" if reason == "QuotaReserved" else "Disruption Event"
+    extra_events.append({
+        "timestamp": ts,
+        "type": ev_type,
+        "trigger_reason": reason,
+        "job_name": obj_name or clean_workload,
+        "cpu_pathways_head_podname": "",
+        "tpu_worker_headname": "",
+        "detail": str(payload.get("message", ""))[:240],
+    })
+
+  if extra_events:
+    timeline.extend(extra_events)
+    timeline.sort(key=lambda ev: ev.get("timestamp", ""))
+    for idx, ev in enumerate(timeline, start=1):
+      ev["attempt"] = idx
+
+  return timeline
 
 
 def _parse_ts(ts_str: str) -> datetime.datetime:
@@ -273,13 +382,26 @@ def main() -> None:
       "--end", required=True, help="End UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)"
   )
   parser.add_argument(
-      "--project", default="[GCP_PROJECT_ID]", help="GCP Project ID"
+      "--project",
+      "--project_id",
+      dest="project",
+      default="[GCP_PROJECT_ID]",
+      help="GCP Project ID",
   )
-  parser.add_argument("--output", help="Optional output JSON filepath")
+  parser.add_argument("--cluster", "--cluster_name", dest="cluster", default="")
+  parser.add_argument("--namespace", default="")
+  parser.add_argument(
+      "--output",
+      "--output_file",
+      dest="output",
+      help="Optional output JSON filepath",
+  )
   parser.add_argument(
       "--workers",
+      "--max_concurrent_workers",
+      dest="workers",
       type=int,
-      default=2,
+      default=4,
       help="Max concurrent workers for querying logs",
   )
 
@@ -300,10 +422,23 @@ def main() -> None:
       args.end,
       "--project",
       args.project,
+      "--max_concurrent_workers",
+      str(args.workers),
   ]
-  val_proc = subprocess.run(
-      val_cmd, capture_output=True, text=True, check=False
-  )
+  if args.cluster:
+    val_cmd.extend(["--cluster", args.cluster])
+  if args.namespace:
+    val_cmd.extend(["--namespace", args.namespace])
+  try:
+    val_proc = subprocess.run(
+        val_cmd, capture_output=True, text=True, check=False, timeout=120
+    )
+  except subprocess.TimeoutExpired:
+    sys.stderr.write(
+        "Validation failed: validate_workload.py timed out after 120s. Command:"
+        f" {val_cmd}\n"
+    )
+    sys.exit(1)
   # validate_workload exits 77/75 when Cloud Logging refused or failed a
   # query; the workload's state is then unknown. Pass that through unchanged
   # rather than collapsing it into a generic validation failure.
@@ -330,14 +465,14 @@ def main() -> None:
     sys.exit(1)
 
   status = val_res.get("status")
-  if status != "INITIALIZED":
+  if status not in ("INITIALIZED", "INITIALIZED_AUDIT_ONLY_LOGS_EXPIRED"):
     sys.stderr.write(f"Validation failed: {json.dumps(val_res, indent=2)}\n")
     print(json.dumps([val_res], indent=2))
     sys.exit(1)
 
-  cluster = val_res.get("cluster_name")
+  cluster = val_res.get("cluster_name") or args.cluster
   location = val_res.get("location")
-  namespace = val_res.get("namespace_name", "default")
+  namespace = val_res.get("namespace_name") or args.namespace or "default"
 
   # 2. Extract timeline
   try:
@@ -353,14 +488,29 @@ def main() -> None:
     )
   except log_query.LoggingQueryError as exc:
     log_query.fail(exc, context="job disruption timeline queries")
+    return
 
   formatted_output = json.dumps(timeline, indent=2)
   print(formatted_output)
 
   if args.output:
-    with open(args.output, "w") as f:
+    out_dir = os.path.dirname(os.path.abspath(args.output))
+    if out_dir:
+      os.makedirs(out_dir, exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
       f.write(formatted_output)
     sys.stderr.write(f"Wrote {len(timeline)} events to {args.output}\n")
+
+  print("\n--- SUMMARY REPORT (summary_fields) ---")
+  print(
+      "  execution_status:"
+      f" {'AUDIT_ONLY_EXPIRED' if status == 'INITIALIZED_AUDIT_ONLY_LOGS_EXPIRED' and not timeline else 'SUCCESS'}"
+  )
+  print(f"  events_count: {len(timeline)}")
+  if args.output:
+    print(f"  output_file: {args.output}")
+  print("---------------------------------------")
+
 
 if __name__ == "__main__":
   main()

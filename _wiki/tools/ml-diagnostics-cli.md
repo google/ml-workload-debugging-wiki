@@ -5,7 +5,7 @@ type: tool
 internal_only: false
 tags: [tpu, gke, gcloud, gcp, monitoring, observability, triage, mxla]
 created: 2026-10-07
-updated: 2026-10-07
+updated: 2026-10-29
 ---
 
 
@@ -138,18 +138,16 @@ AutoCaptured XProf traces) that do not emit error signatures in Cloud Logging:
     (`autoCaptured: true`, `kind`, `state`, `profilerTargets`, and GCS artifact
     paths)
 
-### 15-Minute `duty cycle threshold` Warmup Gate
+### 15-Minute Warmup Gate
 
--   `PERFORMANCE_DEGRADATION` events require a **15-minute
-    `duty cycle threshold` warmup gate** starting from
-    `lastNotificationTime` on each `RUNNING` transition or restart,
-    evaluating backward-looking `[t-5m, t]` vs. `[t-15m, t]` aggregated TPU duty
-    cycle windows.
+-   `PERFORMANCE_DEGRADATION` events require a **15-minute duty cycle warmup
+    gate** starting from the last notification time on each `RUNNING` transition
+    or restart, evaluating backward-looking `[t-5m, t]` vs. `[t-15m, t]`
+    aggregated TPU duty cycle windows.
 -   For crashes, hangs, restarts, preemptions, or `<15m` startup/restore stalls,
     agents should use Debug Wiki's core Cloud Logging and host/node triage
     workflows ([[debugging-megascale-hangs]],
-    [[workload-disruption-orchestration]], [[mxla-hardware-triage]])
-    instead.
+    [[workload-disruption-orchestration]], [[mxla-hardware-triage]]) instead.
 
 ## Troubleshooting Scenarios & Deterministic Symptom Mapping
 
@@ -191,6 +189,40 @@ AutoCaptured `.xplane.pb` `profiler_sessions`:
         `NodepoolInterruptionAnalyzer`), active crash/hang/disruption triage
         uses [[debugging-megascale-hangs]] and
         [[workload-disruption-orchestration]] directly.
+
+## Known Analyzer Boundaries & 3P Complementary Fallbacks
+
+When running [[query-mldiagnostics-monitored-events]], operators and agents must
+account for four operational boundaries in `gcloud alpha mldiagnostics`:
+
+1.  **`<15m` Warmup Reset on Every Restart**: `PERFORMANCE_DEGRADATION` enforces
+    a 15-minute warmup gate that resets to zero on every `TERMINATED -> RUNNING`
+    transition. For `<15m` startup crashes, checkpoint-restore stalls, or
+    multi-attempt crash loops, run [[lookup-workload-timestamps]],
+    [[resolve-workload-nodes]], and
+    [[locate-disruption-windows]](0-minute warmup via 3P Cloud Monitoring and Cloud Logging).
+2.  **`TERMINATION` Suppression by Open Events**: `TERMINATION` root-cause
+    analysis in `mldiagnostics` is suppressed whenever an open `HANG`,
+    `SLICE_DEGRADATION`, or `NODEPOOL_INTERRUPTION` event exists. Always run
+    [[extract-culprit-hosts]] and [[workload-disruption-orchestration]] to
+    reconstruct per-attempt termination timelines and exit codes.
+3.  **`Megascale XLA Hang Analyzer` Cardinality Caps**: `BAD_TPU_CHIP` and
+    `BAD_SC_CHIP` require `< 3` outlier workers, `ICI_ERROR` requires `== 1`
+    slice, and `NETWORKING_ISSUE` requires `<= 2` intersection workers.
+    Multi-worker (`>= 3` workers) or multi-slice cascades exceed these caps and
+    return `UNKNOWN_CAUSE` (`UNKNOWN`) without host attribution. Fall back to
+    [[diagnose-sflag-hang]](`< 20%` minority outlier grouping and 2D silent-pod detection),
+    [[analyze-ici-wave]]($S_0$ `SEND` $N_{min}$ delay waves), and
+    [[analyze-libtpu-timing]].
+4.  **`SliceHealthAnalyzer` Granularity & False-Positive R&R Prevention**:
+    `SliceHealthAnalyzer` checks partition state (`!= HEALTHY`) or node
+    `Ready != True` without checking container exit codes, POSIX `si_code=0`
+    (`SI_USER`) software kills, index-0 slice-leader confounds, or GCE
+    reservation sub-block `degradedInfraCount` vs. `degradedHostCount`. Always
+    run [[list-reservation-sub-blocks-health]] and [[extract-culprit-hosts]]
+    before applying R&R labels (`cloud.google.com/fault-behavior`) so healthy
+    VMs are not replaced during software kills or sub-block ICI/OCS fabric
+    events (`degradedInfraCount > 0`).
 
 ## Connections
 

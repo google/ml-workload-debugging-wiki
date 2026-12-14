@@ -94,7 +94,7 @@ Google Cloud Support / CE for Cloud TPU workloads, following the
         -   **Verified Verdict / Status**: (e.g. `VERIFIED_HARDWARE_FAULT` on
             node `gke-tpu-node-pool-xxxx`).
         -   **Supporting Empirical Evidence**: Quoted culprit host, hardware
-            error registers (e.g. TPU Support parity errors), and optical attenuation
+            error registers (e.g. TCSR parity errors), and optical attenuation
             measurements.
         -   **Actionable Workarounds & Mitigation Paths**: Exact commands (e.g.
             `kubectl cordon <node>`), recommended XLA flags, and verified Orbax

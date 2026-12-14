@@ -1,7 +1,7 @@
 {
   "title": "Locate Megascale Hang Timestamp",
   "type": "action",
-  "description": "Locate the exact timestamp of the 'Megascale detects a hang' log message in the coordinator logs.",
+  "description": "Locate 'Megascale detects a hang' timestamps across ALL workload pods (coordinator, pathways-head, and workers — worker-only Megascale hangs never log on worker 0) across both textPayload and jsonPayload.",
   "internal_only": false,
   "tags": [
     "tpu",
@@ -10,15 +10,18 @@
     "training"
   ],
   "created": "2026-06-13",
-  "updated": "2026-10-15",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],
   "execution_mode": "command",
-  "instruction": "gcloud logging read 'resource.labels.pod_name=~\"${workload_name}-(worker(s)?|worker-job0|pathways-head)-0-0-.*\" AND \"Megascale detects a hang\"' --project ${project_id} --order=ASC --format=\"value(timestamp)\" --limit=${limit} --freshness=${freshness}",
+  "instruction": "python3 tools/scripts/pull_and_format_logs.py --project_id=${project_id} --workload_name=${workload_name} --cluster=${cluster_name} --namespace=${namespace} --start=\"${start}\" --end=\"${end}\" --lookback_days=${lookback_days} --full_window=true --max_concurrent_workers=${max_concurrent_workers} --filter_extra=\"\\\"Megascale detects a hang\\\"\" --limit=${limit} --output_file=${output_file} --deduplicate=true",
   "summary_fields": [
-    "execution_status",
-    "affected_workload",
+    "original_count",
+    "deduplicated_count",
+    "error_fatal_count",
+    "selector_mode",
+    "truncated",
     "output_file"
   ],
   "parameters": {
@@ -28,14 +31,44 @@
     "project_id": {
       "type": "string"
     },
+    "cluster_name": {
+      "type": "string",
+      "default": "",
+      "description": "Optional GKE cluster name to scope container log queries."
+    },
+    "namespace": {
+      "type": "string",
+      "default": "default",
+      "description": "Kubernetes namespace."
+    },
+    "start": {
+      "type": "string",
+      "default": "",
+      "description": "Window start (RFC3339). Required for historical runs (>24h ago)."
+    },
+    "end": {
+      "type": "string",
+      "default": "",
+      "description": "Window end (RFC3339)."
+    },
+    "lookback_days": {
+      "type": "integer",
+      "default": 180,
+      "description": "Lookback window in days when start is omitted (default: 180)."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for sliced Cloud Logging queries."
+    },
+    "output_file": {
+      "type": "string",
+      "default": "scratch/megascale_hang_timestamps.txt",
+      "description": "Output path for Megascale hang matches."
+    },
     "limit": {
       "type": "integer",
       "default": 5000
-    },
-    "freshness": {
-      "type": "string",
-      "default": "180d",
-      "description": "gcloud log-read window. gcloud defaults to 1 day and returns an empty set with exit 0 for anything older, which reads as a real negative. Widen this to reach a historical incident."
     }
   }
 }

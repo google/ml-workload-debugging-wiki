@@ -148,9 +148,13 @@ without wasting turns viewing `_wiki/actions/*.json` schemas first:
 python3 _wiki/tools/scripts/python_glue_runner.py validate-workload \
   '{"workload": "<workload>", "project_id": "<project_id>"}'
 
-# 2. Single Workload-Wide Timestamp & Attempt Discovery
+# 2. Single Workload-Wide Timestamp, Attempt & Node-Mapping Discovery (Public Cloud Monitoring Primary + Cloud Logging Fallback)
 python3 _wiki/tools/scripts/python_glue_runner.py lookup-workload-timestamps \
   '{"jobset_name": "<workload>", "project_id": "<project_id>", "output_file": "scratch/timestamps_<workload>.json"}'
+
+# 2b. Instant Monitoring-Backed Node Resolution (<50ms via timestamps_json reading node_mapping from lookup-workload-timestamps)
+python3 _wiki/tools/scripts/python_glue_runner.py resolve-workload-nodes \
+  '{"workload_name": "<workload>", "project_id": "<project_id>", "start": "<start_utc>", "end": "<end_utc>", "expected_hosts": <expected_hosts>, "timestamps_json": "scratch/timestamps_<workload>.json", "output_file": "scratch/nodes_<workload>.json"}'
 
 # 3. Full-Window Crash Signatures & Disruption Windows
 python3 _wiki/tools/scripts/python_glue_runner.py query-crash-signatures \
@@ -195,19 +199,42 @@ python3 _wiki/tools/scripts/python_glue_runner.py extract-culprit-hosts \
         **not** execute Milestone 2 / 2a actions (`resolve-workload-nodes`,
         `query-vm-termination-events`, etc.) when log access is blocked, and
         never record it as "no events" or `WORKLOAD_NOT_FOUND`.
--   **Phase A — Dynamic Attempt Discovery, Lookback Questionnaire & Lifetime Boundary**:
-    If a specific time range (`start`/`end`) or `lookback_days` is not already
-    specified by the user, present the action's questionnaire to prompt the user
-    how far back to analyze (default: 1 day; options: `1` day (default), `3`
-    days, `7` days, `14` days, `30` days, or custom input).
-    Before time-slicing disruption windows, discover the true unclipped workload
-    lifetime boundary (`first_occurrence` to `last_occurrence`) and all distinct
-    attempt indices `[0..M]` in a single pass using `lookup-workload-timestamps`
-    (passing `--lookback_days=<N>` when specified, or selecting the latest N
-    attempts in reverse chronological order via `--latest_attempts=N` when requested).
-    Note: `lookup-workload-timestamps` queries the coordinator/head pod (`-0-0-`,
-    `-pathways-head`, or `-pwhd`) rather than scanning logs from every worker host
-    across all slices.
+-   **Phase A — Analysis Lookback Window Questionnaire & Dynamic Attempt
+    Discovery**: If a specific time range (`start`/`end`) or `lookback_days` is
+    not already provided by the user, the orchestrator agent inspects the
+    action's `questionnaire` and presents the questionnaire to the user (via
+    `ask_question` in Antigravity) to determine how far back to analyze:
+    -   **`select_or_input` (`lookback_days`)**: Present options: `1` day
+        (default), `3` days, `7` days, `14` days, or `30` days, or accept custom
+        input. Defaults to 1 day. Before time-slicing disruption windows,
+        discover the true unclipped workload lifetime boundary
+        (`first_occurrence` to `last_occurrence`), all distinct attempt indices
+        `[0..M]`, `slice_state_summary` (`seconds_in_state` across `WAIT`,
+        `SETUP`, `RUN`, `IN_PLACE_RESTART`, and `STOP`, plus
+        `productive_run_ratio` and `slice_vm_counts`), per-attempt
+        `missing_nodes` / `outlier_nodes` / `replaced_nodes`, and the complete
+        JobSet pod/node/VM mapping (`node_mapping` with `node_name`,
+        `node_pool`, `gce_instance_id`, `accelerator_type`, `machine_type`) in a
+        single pass using `lookup-workload-timestamps` (passing
+        `--lookback_days=<N>` and selecting the latest N attempts in reverse
+        chronological order via `--latest_attempts=N` when requested). By
+        default, `lookup-workload-timestamps` queries public Cloud Monitoring
+        metrics (`kubernetes.io/container/uptime`,
+        `kubernetes.io/node/cpu/core_usage_time`,
+        `compute.googleapis.com/instance/uptime`,
+        `kubernetes.io/node/accelerator/tensorcore_utilization`, and
+        `kubernetes.io/container/restart_count`) — which retain node/VM metadata
+        and slice lifecycle states even after GKE cluster deletion and feed
+        directly into `resolve-workload-nodes` (`timestamps_json`, supporting
+        JobSet, LWS, Ray, Kubeflow, Kueue, and Slurm workloads) — and
+        automatically falls back to Cloud Logging (targeting the
+        coordinator/head pod `-0-0-`, `-pathways-head`, or `-pwhd` first) if no
+        monitoring series are found. Use `resolve-workload-infra-specs` for full
+        `GkeNode` specs (`slice_id`, `worker_id`, `tpu_topology`, `Spot` / `DWS`
+        / `Reservation` provisioning, `maintenance_interval`, `subnetwork`,
+        `os_image`, `kernel_version`, `kubelet_version`) and
+        `query-mldiagnostics-monitored-events` for unified
+        `disruption_attribution_summary`.
 -   Retrieve application and telemetry logs (`query-workload-logs` or
     `ai-triage-classify-and-mask-logs`).
 -   **Always run `query-crash-signatures` over the FULL run window**, passing
@@ -313,8 +340,8 @@ with a reconciliation step.
 
 Every recommendation must cite the wiki action, workflow, or page that backs it,
 and the citation must apply to *this* platform — GKE-managed TPUs use
-`isolate-node-via-rr-label` via `node-isolation-and-rr-api`. Anything the wiki does
-not support must be labelled `unsupported - operator judgement` rather than
+`isolate-node-via-rr-label` via `node-isolation-and-rr-api`. Anything the wiki
+does not support must be labelled `unsupported - operator judgement` rather than
 presented as documented practice. Never invent action, parameter, host or file
 names. State which log line supports each claim, and mark values that were
 derived rather than read.

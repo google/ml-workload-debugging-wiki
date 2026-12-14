@@ -14,12 +14,19 @@ recovered from without a JobSet restart leaves no event here.
 """
 
 import argparse
+import concurrent.futures
 import datetime
+import importlib
 import json
 import os
+import sys
 from typing import Any
 
-import log_query
+if __package__:
+  log_query = importlib.import_module(".log_query", __package__)
+else:
+  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+  log_query = importlib.import_module("log_query")
 
 JOBSET_REASONS = (
     "BackoffLimitExceeded",
@@ -30,16 +37,35 @@ JOBSET_REASONS = (
     "SuspendedJobs",
     "ResumeJobs",
     "SliceCreated",
+    "Recreating",
+    "DeletingPods",
+    "BackOff",
+    "Evicted",
+    "Killing",
+    "QuotaReserved",
+    "Preempted",
+    "StoppedByKueue",
 )
 # Reasons that mark a disruption, as opposed to routine lifecycle churn.
 DISRUPTION_REASONS = (
     "BackoffLimitExceeded",
     "RestartJobSetFailurePolicyAction",
+    "Recreating",
+    "DeletingPods",
+    "BackOff",
+    "Evicted",
+    "Preempted",
 )
-TEARDOWN_REASONS = ("SliceDeleted",)
+RESTART_REASONS = (
+    "RestartJobSetFailurePolicyAction",
+    "Recreating",
+    "DeletingPods",
+)
+TEARDOWN_REASONS = ("SliceDeleted", "Killing")
 
 
 def build_filter(workload: str, namespace: str) -> str:
+  _, clean_wl = log_query.parse_workload_spec(workload)
   reasons = " OR ".join(
       f'jsonPayload.reason="{reason}"' for reason in JOBSET_REASONS
   )
@@ -51,10 +77,33 @@ def build_filter(workload: str, namespace: str) -> str:
   return (
       'resource.type="k8s_cluster" AND ('
       '(jsonPayload.involvedObject.kind="JobSet" AND '
-      f'jsonPayload.involvedObject.name="{workload}") OR '
-      '(jsonPayload.involvedObject.kind="Job" AND '
-      f'jsonPayload.involvedObject.name:"{workload}-")'
+      f'jsonPayload.involvedObject.name="{clean_wl}") OR '
+      '(jsonPayload.involvedObject.kind="LeaderWorkerSet" AND '
+      f'jsonPayload.involvedObject.name="{clean_wl}") OR '
+      '((jsonPayload.involvedObject.kind="Job" OR '
+      'jsonPayload.involvedObject.kind="StatefulSet" OR '
+      'jsonPayload.involvedObject.kind="Pod") AND '
+      f'jsonPayload.involvedObject.name:"{clean_wl}-")'
       f"){ns} AND ({reasons})"
+  )
+
+
+def build_controller_filter(workload: str, cluster_name: str = "") -> str:
+  """Builds a filter for jobset-system, lws-system, and kueue-system logs."""
+  _, clean_wl = log_query.parse_workload_spec(workload)
+  cluster_clause = (
+      f' AND resource.labels.cluster_name="{cluster_name}"'
+      if cluster_name
+      else ""
+  )
+  return (
+      'resource.type="k8s_container"'
+      f"{cluster_clause} AND "
+      '(resource.labels.namespace_name="jobset-system" OR '
+      'resource.labels.namespace_name="lws-system" OR '
+      'resource.labels.namespace_name="kueue-system") AND '
+      f'(textPayload:"{clean_wl}" OR jsonPayload.message:"{clean_wl}" OR '
+      f'jsonPayload.msg:"{clean_wl}")'
   )
 
 
@@ -86,14 +135,12 @@ def merge_windows(
       merged[-1]["reasons"].add(reason)
       merged[-1]["events"] += 1
     else:
-      merged.append(
-          {
-              "_start": span_start,
-              "_end": span_end,
-              "reasons": {reason},
-              "events": 1,
-          }
-      )
+      merged.append({
+          "_start": span_start,
+          "_end": span_end,
+          "reasons": {reason},
+          "events": 1,
+      })
   return [
       {
           "start": log_query.fmt_ts(window["_start"]),
@@ -121,28 +168,29 @@ def analyze(
   restarts = [
       event["timestamp"]
       for event in events
-      if event["reason"] == "RestartJobSetFailurePolicyAction"
+      if event["reason"] in RESTART_REASONS
   ]
   backoffs = [
       event["timestamp"]
       for event in events
-      if event["reason"] == "BackoffLimitExceeded"
+      if event["reason"] in ("BackoffLimitExceeded", "BackOff", "Evicted")
   ]
-  # A SliceDeleted after the last restart/backoff is the workload being torn
-  # down; earlier ones are part of a restart cycle and already covered.
+  # A SliceDeleted/Killing after the last restart/backoff is the workload being
+  # torn down; earlier ones are part of a restart cycle and already covered.
   last_disruption = max(restarts + backoffs, default="")
-  teardown = [
-      event["timestamp"]
+  teardown_events = [
+      (event["timestamp"], event["reason"])
       for event in events
       if event["reason"] in TEARDOWN_REASONS
       and event["timestamp"] >= last_disruption
   ]
+  teardown = [ts for ts, _ in teardown_events]
   points = [
       (event["timestamp"], event["reason"])
       for event in events
       if event["reason"] in DISRUPTION_REASONS
   ]
-  points += [(ts, "SliceDeleted") for ts in teardown]
+  points += teardown_events
   counts = {}
   for event in events:
     counts[event["reason"]] = counts.get(event["reason"], 0) + 1
@@ -171,25 +219,80 @@ def main() -> None:
   parser.add_argument(
       "--limit", type=int, default=2000, help="Entry cap per one-day slice."
   )
+  parser.add_argument(
+      "--cluster_name",
+      default="",
+      help="Optional GKE cluster name for controller log queries.",
+  )
+  parser.add_argument(
+      "--include_controller_logs",
+      default="false",
+      help=(
+          "If true, concurrently query jobset-system/lws-system/kueue-system "
+          "controller logs for webhook or suspended-workload errors."
+      ),
+  )
+  parser.add_argument(
+      "--max_workers",
+      "--max_concurrent_workers",
+      dest="max_workers",
+      type=int,
+      default=8,
+      help="Maximum concurrent workers for sliced Cloud Logging queries.",
+  )
   args = parser.parse_args()
+  include_ctrl = str(args.include_controller_logs).strip().lower() in (
+      "true",
+      "1",
+      "yes",
+  )
 
   try:
     log_query.preflight(args.project_id)
-    res = log_query.read_sliced(
-        args.project_id,
-        build_filter(args.workload_name, args.namespace),
-        args.start,
-        args.end,
-        slice_minutes=24 * 60,
-        limit_per_slice=args.limit,
-        order="asc",
-    )
+    if include_ctrl:
+      with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        ev_fut = pool.submit(
+            log_query.read_sliced,
+            args.project_id,
+            build_filter(args.workload_name, args.namespace),
+            args.start,
+            args.end,
+            slice_minutes=24 * 60,
+            limit_per_slice=args.limit,
+            max_workers=args.max_workers,
+            order="asc",
+        )
+        ctrl_fut = pool.submit(
+            log_query.read_sliced,
+            args.project_id,
+            build_controller_filter(args.workload_name, args.cluster_name),
+            args.start,
+            args.end,
+            slice_minutes=24 * 60,
+            limit_per_slice=min(args.limit, 500),
+            max_workers=args.max_workers,
+            order="asc",
+        )
+        res = ev_fut.result()
+        ctrl_res = ctrl_fut.result()
+    else:
+      res = log_query.read_sliced(
+          args.project_id,
+          build_filter(args.workload_name, args.namespace),
+          args.start,
+          args.end,
+          slice_minutes=24 * 60,
+          limit_per_slice=args.limit,
+          max_workers=args.max_workers,
+          order="asc",
+      )
+      ctrl_res = None
   except log_query.LoggingQueryError as exc:
     log_query.fail(exc, context="locate-disruption-windows")
     return
 
   events = [normalize(entry) for entry in res["entries"]]
-  result = {
+  result: dict[str, Any] = {
       "status": "OK",
       "workload_name": args.workload_name,
       "project_id": args.project_id,
@@ -203,10 +306,38 @@ def main() -> None:
       **analyze(events, args.padding_minutes),
       "events": events,
   }
+  if ctrl_res is not None:
+    ctrl_msgs = []
+    for entry in ctrl_res["entries"]:
+      msg = entry.get("textPayload") or (entry.get("jsonPayload") or {}).get(
+          "message", ""
+      )
+      if msg:
+        ctrl_msgs.append({
+            "timestamp": entry.get("timestamp", ""),
+            "namespace": (
+                (entry.get("resource") or {})
+                .get("labels", {})
+                .get("namespace_name", "")
+            ),
+            "message": str(msg)[:300],
+        })
+    result["controller_logs_count"] = len(ctrl_msgs)
+    result["controller_logs"] = ctrl_msgs
   if res["truncated"]:
     result["warning"] = (
         "At least one one-day slice hit --limit; events (and windows) may be "
         "missing. Re-run with a higher --limit."
+    )
+  elif (
+      not result["restarts"]
+      and not result["teardown"]
+      and not result["windows"]
+  ):
+    result["warning"] = (
+        "No JobSet disruption or teardown events found; this does NOT rule "
+        "out in-place hangs, silent step stalls, or swallowed fatal errors — "
+        "inspect pod/container logs and Kueue events."
     )
 
   if args.output_file:

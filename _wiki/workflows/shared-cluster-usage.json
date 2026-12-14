@@ -20,7 +20,9 @@
   ],
   "steps": [
     "[[connect-to-cluster]]",
+    "[[list-jobset-jobs]]",
     "[[get-slices]]",
+    "[[check-localqueue-status]]",
     "[[get-cluster-queues]]"
   ]
 }

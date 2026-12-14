@@ -7,6 +7,7 @@ created: 2026-05-13
 updated: 2026-10-03
 ---
 
+
 ## Definition
 
 TPU workloads rely on a complex stack of software and hardware for execution and
@@ -20,7 +21,7 @@ communication.
     the TPU through the VM kernel's VFIO subsystem (`/dev/vfio`), which is part
     of the OS image. It allows user applications to utilize TPU resources from
     VMs.
--   **GCE hypervisor**: GCP's user-mode hypervisor on top of KVM. It provides
+-   **Vanadium**: GCP's user-mode hypervisor on top of KVM. It provides
     virtualization services and allows hosting the guest OS with XLA compilers,
     TPU runtime, TPU drivers, and user applications. It drives KVM and
     implements virtual devices via device-passthrough.
@@ -38,7 +39,7 @@ communication.
 Hangs and performance issues can occur at various levels of the stack:
 
 -   **Libtpu/XLA level**: Compiler bugs, inconsistent programs.
--   **Hypervisor (GCE hypervisor) level**: Virtualization issues, device passthrough
+-   **Hypervisor (Vanadium) level**: Virtualization issues, device passthrough
     failures.
 -   **Network level**: ICI link failures, DCN congestion or drops.
 

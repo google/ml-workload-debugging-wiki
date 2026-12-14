@@ -15,7 +15,7 @@ tags:
 - hardware_fault
 - triage
 created: 2026-10-03
-updated: 2026-10-21
+updated: 2026-11-11
 ---
 
 
@@ -30,15 +30,47 @@ from live-debugging sessions and past failure tables.
 
 ## Diagnostic Steps
 
-Signatures of an elastic event (Pathways head / RM logs):
+Signatures of an elastic event (Pathways head / RM logs, queried together via
+`--action=elastic` in [[debug-workload-script]] or [[query-workload-logs]]):
 
 ```
 Transition slice ClientSliceId(...) placed -> unplaced
+Unassigning ...
 *** 1/2 Pathways Slices Now Ready ***
 DATA_LOSS: Device device(N,...,slice=K) is unplaced
-Elastic attempt ...    New slice available    Setting new slice event
-Sufficient slices active    remaining assignable ...
+Elastic attempt ...    New slice available / New slices found    Setting new slice event
+Restoring the in-memory snapshot / Falling back to persistent checkpoint
+Sufficient slices active    remaining assignable ...    Resuming at step ...
 ```
+
+### 6-Point Elastic Recovery Verification Checklist
+
+When an elastic transition or checkpoint restore fails, line up the JAX client,
+`pathways-rm`, and `pathways-proxy` timeline (`--action=elastic --limit=500`)
+and answer in order:
+
+1.  **Which slice was lost, and when?** (`Slices Now Ready`,
+    `placed -> unplaced`, `Unassigning` in `pathways-rm`).
+2.  **Did a usable in-memory snapshot exist?**
+    (`Restoring the in-memory snapshot`, or whether snapshots were skipped
+    because an async checkpoint save was in progress).
+3.  **Which restore path ran, and from which step?**
+    (`Falling back to persistent checkpoint`, `Restoring ...` with the step
+    number).
+4.  **Was that step committed?** Verify `commit_success.txt` and
+    `_CHECKPOINT_METADATA` exist in the checkpoint directory
+    ([[incomplete-checkpoint-restore]]).
+5.  **Did the JobSet restart or tear down the job before the elastic wait
+    finished?** Compare JobSet and pod events (`--action=summary`,
+    `--action=pod-events`) against the elastic wait timeout and check
+    `PathwaysJob workers.maxSliceRestarts` / XPK `--max-slice-restarts` (earlier
+    defaults of `1` sent `SIGTERM` `EXIT_CODE=143` on the first slice loss while
+    `pathwaysutils` waited healthily).
+6.  **Was `pathways-proxy` started in elastic mode?** Verify the launcher passed
+    `--elastic-slices` and
+    `--custom-pathways-proxy-server-args='--virtual_slices=...'` (omitting them
+    causes an elastic loop `0/1 slices available. Wanting at least 1/1` and
+    `DATA_LOSS: Device ... is unplaced`).
 
 Classify each event (evidence -> verdict):
 
@@ -98,10 +130,19 @@ Classify each event (evidence -> verdict):
     stalls at `elastic_utils.py:108] Checking latest checkpoint:` while
     replacement slice workers stall inside `UpdateAffectedComponent:
     jit_train_step.<id> load_slices: 1 reincarnate_slices: 2` /
-    `Attempting to load component jit_train_step.<id> @ 1 at worker`) ->
-    recovery-path software defect: [[elastic-reshard-pytree-mismatch]],
-    [[incomplete-checkpoint-restore]], [[step-timebomb-watchdog]],
-    [[pathways-fault-tolerance]].
+    `Attempting to load component jit_train_step.<id> @ 1 at worker`, AXLearn
+    elastic fork mesh override (`pipeline=2, data=1` instead of
+    `pipeline=1, data=2`) executing
+    `[ELASTIC] Executing zero-RAM scale-up via pure JAX shard rebinding` ->
+    `DATA_LOSS: Full data loss while cloning` (`PlacementDataLoss`, fixed in
+    `CIeNET-International/axlearn@1ad47f4f` / `@77017cbf`), surviving worker
+    `SIGABRT` (`EXIT_CODE=134`) during cross-slice `pinned_host`
+    `Snapshotter.load` resharding
+    (`Attempting to decrease reference on a buffer with zero reference count`),
+    or `RuntimeError: Profile has already been started. Only one profile may be
+    run at a time.` after slice loss) -> recovery-path software defect:
+    [[elastic-reshard-pytree-mismatch]], [[incomplete-checkpoint-restore]],
+    [[step-timebomb-watchdog]], [[pathways-fault-tolerance]].
 
 ## Two-Stage GCE `hostError` + Post-Recovery `UpdateAffectedComponent` (`load_slices: 1 reincarnate_slices: 2`) / `Checking latest checkpoint` Stall
 
@@ -115,13 +156,16 @@ silently in the post-recovery software path:
     (e.g., `gke-tpu-node-xxxx`, hosting
     `example-workload-3x2k-worker-job0-1-144-6jd7h`) suffers a sudden
     host/daemon failure (`compute.instances.hostError`,
+    `insertId: rj19jze192is`). After the 10s peer health timeout
     (`DEADLINE_EXCEEDED: lost connection to peer at
     http://machine/gke-tpu-node-xxxx/events`), `pathways-rm` removes the dead
     slice job (`*** 2/3 Pathways Slices Now Ready ***`) and propagates
     `DATA_LOSS` to `jax-tpu`. Because the node died abruptly, the pod remains
     bound until `kueue-pod-termination-controller` forcefully deletes it
+    (`KueueForcefullyDeleted`, `insertId: nwfxv6f138wmv`), allowing replacement
     pod `example-workload-3x2k-worker-job0-1-144-f4lnd` to spawn on replacement
     node `gke-tpu-node-xxxx` and restore `*** 3/3 Pathways Slices Now Ready ***`
+    (`insertId: d0alx467ncuzjhid`).
 2.  **Stage 2 — Dual Post-Recovery Software Stall
     (`Checking latest checkpoint` + `UpdateAffectedComponent`):** Despite `3/3`
     slices being ready:
@@ -129,15 +173,20 @@ silently in the post-recovery software path:
         `pathwaysutils.elastic.manager`, `jax-tpu` on
         `example-workload-3x2k-pathways-head-0-0-9mvnk` logs
         `elastic_utils.py:108] Checking latest checkpoint:
+        gs://<bucket>/.../checkpoints/20/` (`insertId: 7kdv20c9hk8r36sc`) and
         emits zero further logs for 54.5 minutes until `SIGTERM`
         (`EXIT_CODE=143`).
     -   **Replacement Slice Component Load Stall:** `pathways-proxy` issues
         `UpdateAffectedComponent: jit_train_step.<id> load_slices: 1
+        reincarnate_slices: 2` (`insertId: 7gylfvmudhakpiby`), and the
         replacement worker logs
         `Attempting to load component jit_train_step.<id> @ 1 at worker`
+        (`insertId: o7xz5zdc2mmdjprz`) and fetches the XLA compilation cache
         (`PERSISTENT_FETCH`), followed by `Device set detected idle`
+        (`insertId: e3lid0sybhiuhd8a`). At teardown 45.5 minutes later, the
         replacement worker logs `Component is not loaded yet; deferring unload
         until load completes: jit_train_step.<id> @ 1`
+        (`insertId: z4gsp9x84bvndn8k`), proving the post-recovery component load
         deadlocked.
 3.  **Resolution:** Because GCE `compute.instances.hostError` already drained
     `gke-tpu-node-xxxx` and replacement node `gke-tpu-node-xxxx` is healthy, no
@@ -154,7 +203,9 @@ externally via Kueue or JobSet may observe that MaxText step logs on
 `pathways-head` (`metric_logger.py:221`) continue reporting `active_slices: 4`
 across multiple steps
 (`completed step: 115, seconds: 49.783, active_slices: 4...`,
+`insertId: no53pxjgznizk9yk` through
 `completed step: 134, seconds: 49.889, active_slices: 4...`,
+`insertId: yhjqzzaui60a4l65`):
 
 1.  **Static `self.active_slice_indices` Caching:** `metric_logger.py:221` calls
     `elastic_utils.py` (`len(pathwaysutils.elastic.get_active_slice_indices())`
@@ -169,6 +220,7 @@ across multiple steps
     the stale `active_slices: 4` value until the suspended slice's worker VMs
     sever their peer TCP connections (`lost connection to peer at
     http://machine/gke-tpu-node-xxxx/events since 17.767s ago`,
+    `insertId: 9enlf71tsf8dm38g` on
     `example-workload-4x1k-pathways-worker-104-0-v5jcb` / `gke-tpu-node-xxxx`),
     forcing the attempt to abort and restart.
 3.  **Resolution:** Do not mistake stale `active_slices: 4` step logs for a
@@ -249,8 +301,11 @@ coordinate. Count primary incidents, not reporting peers, and check
 
 -   **Playbooks**:
 
-    -   [[rca-invariants]]
     -   [[node-isolation-methodology]]
+    -   [[pathways-debugging-principles]]
+    -   [[rca-invariants]]
+
+    -   [[debug-workload-script]]
 
 -   **Symptoms**:
 

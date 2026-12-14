@@ -9,6 +9,7 @@ created: 2026-09-15
 updated: 2026-10-15
 ---
 
+
 # libtpu
 
 ## Overview
@@ -34,7 +35,7 @@ emits the low-level runtime logs that most TPU hang analysis is built on.
 -   **Version-dependent output**: newer libtpu versions print GKE instance names
     for both sender and receiver in communication errors, older ones do not
     ([[exit-codes]]) — check the version before concluding a log field is
-    missing. Large customers upgrade libtpu slowly, which is why RapidEye moved
+    missing. Large customers upgrade libtpu slowly, which is why Rapideye moved
     its analysis off-node into a managed service.
 
 ## Common Failure Modes

@@ -4,8 +4,9 @@ type: symptom
 internal_only: false
 tags: [tpu, pathways, training, gke]
 created: 2026-05-13
-updated: 2026-10-15
+updated: 2026-11-11
 ---
+
 
 ## Symptom signature
 
@@ -21,8 +22,12 @@ for truncation, length-limit, or name-generation errors.
     (`<= 63` characters). For Pathways workloads (including `gcluster` JobSets),
     a JobSet name longer than **22 characters** causes generated pod or headless
     service names to fail Kubernetes validation.
+-   **Malformed JobSet YAML**: Invalid or missing fields, wrong resource
+    requests, or invalid node selectors in the JobSet YAML can prevent queue
+    admission (`kubectl get jobset <jobset_name> -n <namespace> -o yaml`).
 -   **Not this**: quota exhaustion or scheduling constraints; check Kueue
-    (`ClusterQueue` / `Workload` conditions) and cluster events.
+    (`ClusterQueue` / `Workload` conditions) and cluster events
+    (`--action=summary` in [[debug-workload-script]]).
 
 ## Resolution
 

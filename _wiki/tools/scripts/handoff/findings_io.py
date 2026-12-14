@@ -700,8 +700,8 @@ def required_package_files(workload: str | None) -> list[str]:
   is something to put in them.
 
   Args:
-    workload: identity.workload as a path segment, or None for an
-      incident-only package.
+    workload: identity.workload as a path segment, or None for an incident-only
+      package.
 
   Returns:
     Relative paths of the required files.

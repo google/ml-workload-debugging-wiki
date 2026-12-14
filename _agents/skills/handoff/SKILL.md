@@ -109,7 +109,7 @@ following the `[[workload-diagnostic-handoff]]` workflow and playbook.
         `INCIDENT_MANIFEST.json`), immediately alerts with: a) **Verified
         Verdict / Status**: (e.g. `VERIFIED_HARDWARE_FAULT` on node
         `gke-tpu-node-pool-xxxx`). b) **Concrete Empirical Evidence**: Quoted
-        culprit host, physical error registers (e.g. TPU Support parity errors), and
+        culprit host, physical error registers (e.g. TCSR parity errors), and
         optical attenuation measurements backing the verdict. c) **Actionable
         Workarounds & Mitigation Paths**: Specific commands (e.g.
         `kubectl cordon <node>`), recommended XLA flags, and verified Orbax

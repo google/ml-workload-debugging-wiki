@@ -115,7 +115,7 @@ non-invasive visibility before applying heavy compiler or runtime tracing:
 Multi-slice TPU training leverages Megascale to execute DCN collective
 communications. A stall on a single chip halts the global barrier:
 
--   Use the Megascale Error Aggregator digestto identify the first-stalled
+-   Use the Megascale Error Aggregator digest to identify the first-stalled
     worker.
 -   Tune hang thresholds via `--megascale_graph_hang_threshold`.
 -   Detailed playbook: [[megascale-hang-triage]].
@@ -244,9 +244,9 @@ Generating and interpreting compiler intermediate representations:
     LLO dumps or XProf before verifying basic Python stack traces and GKE pod
     exit codes creates unnecessary overhead. Always begin at Level 0
     (Framework/JAX) and work downward.
-2.  **Missing Redaction**: Shared diagnostic artifacts or escalations
+2.  **Missing Customer Redaction**: Customer-facing documentation or escalations
     must ensure that all proprietary workload names and project IDs are replaced
-    with sanitized placeholders.
+    with `[REDACTED_CUSTOMER]` placeholders.
 3.  **Environment Variable Scope**: Remember that XLA flags (`XLA_FLAGS`)
     configure high-level compiler behavior, while low-level LLO and TPU runtime
     settings must be passed through `LIBTPU_INIT_ARGS`.

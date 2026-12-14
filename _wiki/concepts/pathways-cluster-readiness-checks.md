@@ -4,8 +4,9 @@ type: concept
 internal_only: false
 tags: [tpu, pathways, training, observability, logging, monitoring]
 created: 2026-06-11
-updated: 2026-10-15
+updated: 2026-11-11
 ---
+
 
 ## Definition
 
@@ -21,6 +22,12 @@ ready to execute JAX computations.
         `server_lib.cc:1473] Pathways Server serving on [::]:29001`
     -   Slice registration:
         `multi_job_allocator.cc:1063] *** <N>/<M> Pathways Slices Now Ready ***`
+    -   **RM Startup Crash Before Port 29001**: If `pathways-rm` never reaches
+        `serving on [::]:29001`, check `CRITICAL` / `jsonPayload` logs for
+        `Check failed: state.status() is OK` in `platform_types_utils.cc:42`
+        (`Unable to find platform type`) or `Check failed: chip_config is OK
+        (NOT_FOUND: ..._chip_configs_megacore.binarypb)`
+        ([[proxy-connection-failed]]).
     -   **Virtual Slices**: Pathways uses *virtual slices* to initialize the
         cluster before all physical TPU slices have finished booting. A JAX
         client can connect to `pathways-proxy`, query `jax.devices()`, and begin
@@ -31,6 +38,11 @@ ready to execute JAX computations.
         `proxy_server.cc:125] IFRT proxy server started with status OK`
     -   Client connected:
         `proxy_server.cc:125] Connected to backend proxy_server`
+    -   **Head `Init:ImagePullBackOff` Ordering**: Because GKE native sidecars
+        (`initContainers` with `restartPolicy: Always`) start sequentially, an
+        `Init:ImagePullBackOff` (`NotFound`) on a nonexistent `pathways-proxy`
+        image tag blocks and can mask bad image tags on subsequent containers
+        until resolved.
 -   **Workers (`pathways-worker`)**:
     -   Worker listening:
         `server_lib.cc:1473] Pathways Server serving on [::]:29001`

@@ -7,7 +7,7 @@ tags:
 - pathways
 - training
 created: 2026-06-13
-updated: 2026-10-16
+updated: 2026-11-11
 ---
 
 
@@ -30,6 +30,39 @@ software startup error, not proof. Common errors:
     ```
 
 -   `ModuleNotFoundError: No module named '...'`
+
+-   `ImportError: cannot import name 'hijax' from 'jax.experimental'` or
+    `TypeError: ... start_trace_patch() got an unexpected keyword argument
+    'profiler_options'` from JAX / Flax / `pathwaysutils` version skew: see
+    [[jax-upgrade-import-error]].
+
+-   **XLA `hlo_sharding_v3` `AssertionError` in MaxText Data Loader**:
+    `AssertionError: (1, 2)` in `maxtext/common/data_loader.py`
+    (`load_next_batch_pre_sharding` / `_common_shard_shape`) triggered by
+    `xla_enable_hlo_sharding_v3`. Note that a secondary profiler cleanup cascade
+    (`stop_trace called before a trace is being taken!` / `No profile started`)
+    is a red herring. Workaround: pass
+    `XLA_FLAGS=--xla_enable_hlo_sharding_v3=false`.
+
+-   **Worker Profiler Temp-File Crash Masked by `stop_trace`**: Workers crash
+    during profiling with `Check failed: tsl::profiler::SaveXSpace(...) is OK
+    (INTERNAL: Could not append to the internal temporary file.)` upstream of
+    the client `stop_trace` traceback. Inspect worker `/tmp` and ephemeral
+    storage or disable profiling.
+
+-   **Hugging Face Hub / Xet CDN 403 Masked as Zero-Step `EXIT_CODE=0` Pass**:
+    Tokenizers/datasets downloaded from Hugging Face Hub fail with an
+    `INFO`-level error `Cannot access content at:
+    https://us.gcp.cdn.hf.co/xet-bridge-us/... (forbidden)`, while the test
+    harness prints `[ OK ]` and exits `EXIT_CODE=0` (zero-step false pass).
+    Stage tokenizers and datasets in GCS instead.
+
+-   **Non-Elastic `DATA_LOSS` Swallowed as `EXIT_CODE=0`**: Older MaxText
+    `train.py` caught `JaxRuntimeError`
+    (`DATA_LOSS: Detected dead by scheduler`), logged
+    `Training stopped: next(self.data_iterator) failed`, and exited
+    `EXIT_CODE=0`, causing JobSet to mark the run `Completed` instead of
+    restarting (fixed in MaxText commits `7dccd435` / `195fb73c`).
 
 ### Grain Elastic Iterator Local Device Batch Divisibility Failure
 

@@ -3,11 +3,9 @@ title: Workload Diagnostic Handoff Playbook
 type: playbook
 internal_only: false
 tags: [triage, methodology, training, analysis, storage]
-sources:
-  - concepts/failure-tables.md
-  - playbooks/workload-disruption-orchestration.md
+sources: [concepts/failure-tables.md, playbooks/workload-disruption-orchestration.md]
 created: 2026-10-01
-updated: 2026-10-04
+updated: 2026-10-29
 contested: false
 contradictions: []
 ---
@@ -28,6 +26,42 @@ It codifies three operational paths:
 -   **Path A: Prepare & Hand Off**: Translates completed `/troubleshoot`
     findings into a secure, structured GCS diagnostic package, stages failure
     tables, and stages a partner issue tracker comment for the operator to post.
+
+### 3P-to-1P Observability Boundary: When to Escalate via `/handoff`
+
+-   **Resolved Directly in 3P by `/troubleshoot`**: Customer ML engineering
+    teams resolve Layer 1-4 failures directly inside their 3P GCP project using
+    public APIs: `<15m` multi-attempt crash and slice-recreation discovery
+    ([[lookup-workload-timestamps]], [[resolve-workload-nodes]],
+    [[locate-disruption-windows]]), 2-strike repeat-offender machine tracking
+    across VM recreations keyed by `cloud.google.com/gce-topology-host` + GCE
+    `system_event` ([[detect-flapping-machines]], [[extract-culprit-hosts]]),
+    `>=3`-worker `sflag` outlier / 2D silent-pod / ICI delay-wave isolation
+    ([[diagnose-sflag-hang]], [[analyze-ici-wave]], [[analyze-libtpu-timing]]),
+    sub-block `degradedHostCount` vs. `degradedInfraCount` and POSIX `si_code=0`
+    false-R&R guards ([[list-reservation-sub-blocks-health]],
+    [[workload-run-forensics]]), `E1000` HBM OOM vs. `ExitCode=137` host RAM OOM
+    ([[analyze-hbm-oom]]), SDC / SparseCore mismatches
+    ([[analyze-sparsecore-offload]], [[triage-sdc-and-numerics]]), and silent
+    `>=15m` `PERFORMANCE_DEGRADATION` bottlenecks via
+    [[query-mldiagnostics-monitored-events]](see [[workload-monitoring]]).
+-   **Layer 5-6 Gaps Requiring `/handoff` Escalation**: Escalate via `/handoff`
+    when 3P triage reaches one of three hardware/fabric boundaries below the 3P
+    GCE/GKE abstraction layer:
+    1.  **Sub-Block `degradedInfraCount > 0` Fabric Localization**: 3P
+        [[list-reservation-sub-blocks-health]] proves the fault is in the
+        sub-block ICI/OCS fabric (`degradedInfraCount > 0`,
+        `degradedHostCount == 0`), but 1P correlation is required to identify
+        the specific drained Optical Circuit Switch (`ocs*`) port link or
+        optical transceiver attenuation (`< -14.0 dBm`).
+    2.  **Hosts Stuck `> 2h` in `REPAIRING`**: 3P GCE `system_event` and
+        sub-block health show a host stuck in repair, but 1P correlation is
+        required to determine whether the repair is blocked on a physical part
+        shortage, a hung firmware update, or a recurring repair loop.
+    3.  **Physical Host Kernel Netdumps & Machine Drains**: 3P logs capture
+        guest-visible PCIe/bar0/driver errors, whereas correlating host-side
+        kernel netdumps (`TCSR_ERR_STATUS`, host PCIe AER registers) and active
+        cluster machine drains requires 1P correlation.
 
 --------------------------------------------------------------------------------
 

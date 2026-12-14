@@ -8,12 +8,13 @@ created: 2026-07-30
 updated: 2026-10-15
 ---
 
+
 ## Overview
 
 XLA (Accelerated Linear Algebra) is a just-in-time compiler that takes the High
 Level Optimizer (HLO) graph emitted by [[jax]], PyTorch/XLA, or TensorFlow and
 compiles linear algebra, loss, and gradient computations into target machine
-code for CPU, GPU, and [[cloud-tpu]].
+code for CPU, Gpu, and [[cloud-tpu]].
 
 ## Technical Specifications: TPU Tiling, Shapes, and Padding
 
@@ -56,7 +57,6 @@ code for CPU, GPU, and [[cloud-tpu]].
     -   [[pathways]]
 -   **Entities**:
     -   [[cloud-tpu]]
-    -   GPU
     -   [[jax]]
     -   [[libtpu]]
     -   [[tensorcore]]

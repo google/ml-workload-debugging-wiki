@@ -5,8 +5,9 @@ type: symptom
 internal_only: false
 tags: [tpu, gke, scheduling, hardware_fault, triage]
 created: 2026-10-03
-updated: 2026-10-03
+updated: 2026-11-03
 ---
+
 
 # TPU Provisioner Slice Recreation
 
@@ -16,7 +17,7 @@ The TPU provisioner (namespace `tpu-provisioner-system`, service account
 `tpu-provisioner-controller-manager`) recreates a slice it considers failed and
 suspends the whole JobSet while it does so. Every worker stops at the same step
 (often inside a barrier); the stall is a victim of the slice failure. Single
-observation (one incident review card, 2026-10-03); strings below are as quoted by the
+observation (one hero-job card, 2026-10-03); strings below are as quoted by the
 RCA agent from the controller logs, not verified against the controller code.
 
 ## Log Signatures
@@ -55,6 +56,11 @@ restore the last checkpoint and resume. Training-side errors in between (barrier
 -   Clean resume from checkpoint = recovered disruption: no workload action.
     Repeated recreations on the same nodes = hardware candidate for node
     replacement ([[node-isolation-methodology]]).
+-   On TPU7x dynamic slicing (`slice-scheduler`), if a multi-cube slice is
+    evicted (`"Requeued slice holding a NoExecute partition"` ->
+    `"Marked slice for eviction"` after `5s`) due to a single node's transient
+    ~11s `anetd` `NotReady` blip without logging the offending node name, see
+    [[slice-scheduler-noexecute-transient-blip-eviction]](do **not** isolate the node).
 
 ## Connections
 
@@ -70,3 +76,4 @@ restore the last checkpoint and resume. Training-side errors in between (barrier
     -   [[node-isolation-methodology]]
 -   **Symptoms**:
     -   [[slice-failure]]
+    -   [[slice-scheduler-noexecute-transient-blip-eviction]]

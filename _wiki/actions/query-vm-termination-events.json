@@ -1,10 +1,11 @@
 {
   "title": "Query VM Termination Events",
   "type": "action",
-  "description": "Deterministically queries GCP Audit Logs (Compute Engine System Activity) for host errors, terminations, preemptions, and automated repairs, scoped to a specific workload's nodes. Provides the raw evidence that [[ai-hw-analyzer]] interprets. Scoping is mandatory: an unscoped query over a busy project returns dozens of unrelated preemptions belonging to other workloads, which is the standard route to a false 'this workload was preempted' conclusion.",
+  "description": "Deterministically queries GCP Audit Logs (Compute Engine System Activity: `hostError`, `terminate`, `terminateOnHostMaintenance`, `preempted`, `repair.recreateInstance`, `guestTerminate`) for host errors, terminations, preemptions, and automated repairs, scoped to a specific workload's nodes. Provides the raw evidence that [[ai-hw-analyzer]] and [[query-mldiagnostics-monitored-events]] correlate into `disruption_attribution_summary`.",
   "internal_only": false,
   "tags": [
     "triage",
+    "pathways",
     "hardware_fault",
     "analysis"
   ],
@@ -12,12 +13,12 @@
     "playbooks/workload-disruption-orchestration.md"
   ],
   "created": "2026-09-02",
-  "updated": "2026-09-02",
+  "updated": "2026-11-12",
   "entrypoints": [
     "troubleshoot"
   ],
   "execution_mode": "command",
-  "instruction": "gcloud logging read 'logName:\"cloudaudit.googleapis.com%2Fsystem_event\" AND timestamp>=\"${start}\" AND timestamp<=\"${end}\" AND (protoPayload.methodName:\"compute.instances.hostError\" OR protoPayload.methodName:\"compute.instances.terminate\" OR protoPayload.methodName:\"compute.instances.terminateOnHostMaintenance\" OR protoPayload.methodName:\"compute.instances.preempted\" OR protoPayload.methodName:\"compute.instances.repair.recreateInstance\" OR protoPayload.methodName:\"compute.instances.guestTerminate\") AND (${node_filter})' --project=${project_id} --limit=${limit} --order=ASC --format=json > ${output_file}; python3 -c \"import json,sys; d=json.load(open('${output_file}')); print(json.dumps({'event_count': len(d), 'methods': sorted({e.get('protoPayload',{}).get('methodName','?') for e in d}), 'nodes': sorted({e.get('protoPayload',{}).get('resourceName','?').split('/')[-1] for e in d}), 'output_file': '${output_file}', 'verdict_hint': 'No VM Termination' if not d else 'VM/host events found'}, indent=2))\"",
+  "instruction": "python3 tools/scripts/query_vm_termination_events.py --project_id=${project_id} --start=\"${start}\" --end=\"${end}\" --node_filter=\"${node_filter}\" --node_filter_clause=\"${node_filter_clause}\" --limit=${limit} --output_file=${output_file}",
   "summary_fields": [
     "event_count",
     "methods",
@@ -40,7 +41,13 @@
     },
     "node_filter": {
       "type": "string",
-      "description": "REQUIRED scoping clause restricting results to this workload's nodes. Use the `node_filter_clause` field emitted by [[resolve-workload-nodes]] verbatim, e.g. protoPayload.resourceName:\"gke-tpu-node-a\" OR protoPayload.resourceName:\"gke-tpu-node-b\"."
+      "default": "",
+      "description": "Scoping clause restricting results to this workload's nodes (use either `node_filter` or `node_filter_clause` from [[resolve-workload-nodes]], e.g. protoPayload.resourceName:\"gke-tpu-node-a\" OR protoPayload.resourceName:\"gke-tpu-node-b\"). At least one of `node_filter` or `node_filter_clause` is REQUIRED."
+    },
+    "node_filter_clause": {
+      "type": "string",
+      "default": "",
+      "description": "Alias for `node_filter` matching the exact `node_filter_clause` output field of [[resolve-workload-nodes]]. At least one of `node_filter` or `node_filter_clause` is REQUIRED."
     },
     "output_file": {
       "type": "string",

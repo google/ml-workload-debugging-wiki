@@ -7,6 +7,7 @@ created: 2026-05-13
 updated: 2026-10-03
 ---
 
+
 ## Definition
 
 AI Hypercomputer represents a paradigm shift in how TPU resources are managed
@@ -44,11 +45,11 @@ health and node repair states.
 ## Provisioning Failures
 
 Provisioning skips QR and maps directly to Compute reservations through Queue
-Manager Service (Quota Management Service) and Instance Manager. Symptoms: nodepool stuck in
+Queue Management Service and Instance Manager. Symptoms: nodepool stuck in
 Creating/Error, nodes permanently `NotReady`, or `ZONE_RESOURCE_POOL_EXHAUSTED`
 (ZRPE).
 
--   **Quota Management Service (scheduler) INFEASIBLE**: no capacity matches the topology constraints
+-   **Scheduler INFEASIBLE**: no capacity matches the topology constraints
     in the reservation pool.
 -   **Instance Manager INFEASIBLE**: physical allocation failed at the low-level
     host management layer.

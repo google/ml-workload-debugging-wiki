@@ -9,9 +9,8 @@ tags:
 - inference
 - gke
 created: 2026-06-11
-updated: 2026-10-16
+updated: 2026-11-11
 ---
-
 
 
 ## Overview
@@ -79,9 +78,10 @@ graph TD
     worker health, gang-schedules computations, coordinates suspend-resume and
     elastic slice transitions, and runs the centralized error aggregator.
 *   **Pathways Worker (`pathways-worker` / `worker`)**: Runs on each TPU VM
-    (`us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/server:jax-<version>`),
-    executes compiled XLA executables from the proxy server, and coordinates
-    multislice collectives via
+    (`us-docker.pkg.dev/cloud-tpu-v2-images/cloud-pathways/server:jax-<version>`,
+    or binary `cloud_pathways_server_sanitized` in sanitized images instead of
+    `cloud_pathways_server`), executes compiled XLA executables from the proxy
+    server, and coordinates multislice collectives via
     [[megascale]](`MEGASCALE_NUM_SLICES`, `MEGASCALE_SLICE_ID`, `MEGASCALE_COORDINATOR_ADDRESS`).
 *   **Sidecar Server (`colocated_python`)**: Co-located gRPC server on each TPU
     VM that runs user Python code (`RemoteIterator` data loading, checkpointing)
@@ -120,6 +120,11 @@ Pathways workloads on GKE use three deployment patterns:
         (`leaderworkerset.sigs.k8s.io/subgroup-exclusive-topology:
         cloud.google.com/gke-nodepool`, `subGroupPolicy.subGroupSize`) to
         isolate *prefill* and *decode* onto separate TPU slices.
+    *   **Observability & Log Scoping (`lws`)**: In Cloud Logging, LWS pods
+        carry `labels."k8s-pod/leaderworkerset_sigs_k8s_io/name"="<lws-name>"`
+        (`--lws_name=<name>` in [[debug-workload-script]]), controller logs live
+        in namespace `lws-system`, and worker log queries inspect all workers
+        rather than filtering on `batch_kubernetes_io/job-completion-index="0"`.
 
 ### Persistent Compilation Cache & Checkpointing
 
@@ -131,10 +136,19 @@ Pathways workloads on GKE use three deployment patterns:
     `--gcs_scratch_location` across workloads; exceeding 50 prefixes fails
     startup with `INVALID_ARGUMENT: Permanent error, with a last message of
     Lifecycle matches_prefix cannot specify more than 50 prefixes per config.
+*   **GCS Persistent Cache Metadata Edit Race (`XlaRuntimeError: ABORTED`)**:
+    Concurrent reads and writes to the same cached executable object on GCS can
+    fail with `XlaRuntimeError: ABORTED: Permanent error, with a last message ""
+    of The metadata for object was edited during the operation. Please try
+    again`. Mount the GCS cache bucket as a local directory via **GCSFuse** so
+    GCS object preconditions translate to atomic filesystem-level parallel
+    writes.
 *   **Distributed Checkpointing with [[orbax]]**: Setting
     `ENABLE_PATHWAYS_PERSISTENCE=1` and calling `pathwaysutils.initialize()`
-    registers a custom `ArrayHandler` through the IFRT proxy so TPU workers read
-    and write shards directly to [[cloud-storage]].
+    (before creating the Orbax `CheckpointManager`) registers
+    `CloudPathwaysArrayHandler` through the IFRT proxy so TPU workers read and
+    write shards directly to [[cloud-storage]], avoiding proxy-to-worker
+    host-to-device transfer stalls (`Still waiting to acquire semaphore`).
 
 --------------------------------------------------------------------------------
 
@@ -164,7 +178,12 @@ Pathways workloads on GKE use three deployment patterns:
     (`client.<head-node>.xplane.pb`), Resource Manager
     (`server.*<head-node>.xplane.pb`), and TPU workers
     (`server.*<tpu-node>.xplane.pb`). IFRT Proxy `Compile` and `Execute` RPC
-    timings appear on thread `GrpcClientSessionUserFuturesWorkQueue`.
+    timings appear on thread `GrpcClientSessionUserFuturesWorkQueue`. Note that
+    in elastic runs with `pathwaysutils < fix`, an interrupted
+    `pathwaysutils.profiling.stop_trace` after slice loss (`DATALOSS` /
+    `DEADLINE_EXCEEDED`) can leave profiling active and raise `RuntimeError:
+    Profile has already been started. Only one profile may be run at a time.` on
+    subsequent steps unless wrapped in `try/finally`.
 *   **Post-Recovery Component Load Hangs**: After a slice recovers
     (`*** 3/3 Pathways Slices Now Ready ***`), `pathways-proxy` may log
     `UpdateAffectedComponent` (`load_slices: 1 reincarnate_slices: 2`) while
@@ -208,4 +227,5 @@ Pathways workloads on GKE use three deployment patterns:
     -   [[jax]]
     -   [[mcjax]]
 -   **Tools**:
+    -   [[debug-workload-script]]
     -   [[orbax]]

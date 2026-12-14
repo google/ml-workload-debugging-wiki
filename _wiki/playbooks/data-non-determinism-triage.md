@@ -188,7 +188,7 @@ When SDC events or checksum mismatches are logged, analyze the **spatial
 locality** and **operation locality** across workers:
 
 | Diagnostic Dimension | Physical Hardware Fault (Bad Chip) | XLA Compiler / Kernel Bug |
-| :------------------- | :-------------------------- | :---------------------- |
+| :------------------ | :------------------------------ | :------------------- |
 | **Chip Locality** | Concentrated on a single chip or a specific TensorCore (`e.g. 0x0x0_TC0` or `3x3x1_TC0`). | Distributed uniformly across multiple chips and hosts in the TPU slice. |
 | **Instruction Locality** | Occurs across diverse, unrelated HLO operations (fusions, convolutions, dynamic slices) on the same core. | Occurs consistently on the exact same HLO instruction or specific fusion pattern across different cores. |
 | **Reproducibility** | Intermittent or depends on thermal/voltage load on the specific physical accelerator. | Deterministic given identical input data and compiler optimization flags. |

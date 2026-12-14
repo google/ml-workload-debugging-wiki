@@ -28,9 +28,19 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, NoReturn
 
 JOBSET_LABEL = "k8s-pod/jobset_sigs_k8s_io/jobset-name"
+LWS_LABEL = "k8s-pod/leaderworkerset_sigs_k8s_io/name"
+LWS_ALT_LABEL = "k8s-pod/leaderworkerset_sigs_k8s_io/lws-name"
+JOB_LABEL = "k8s-pod/batch_kubernetes_io/job-name"
+SUPPORTED_WORKLOAD_KINDS = frozenset({
+    "jobset",
+    "lws",
+    "leaderworkerset",
+    "job",
+    "pod",
+})
 _TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 # sysexits.h: a script that cannot read the logs exits with one of these, so
@@ -42,15 +52,23 @@ _PERMISSION_MARKERS = (
     "PERMISSION_DENIED",
     "does not have permission",
     "Permission denied for all log views",
-    "AUTH_REQUIRED",
+    "logging.logViews.access",
+    "logging.entries.list",
+    "TICKET_NOT_OPENED",
     "is closed (See http",
     "UNAUTHENTICATED",
     "Reauthentication required",
     "Unable to read file",  # authorization_token_file removed or expired
 )
+_INVALID_ARG_MARKERS = (
+    "INVALID_ARGUMENT",
+    "does not match any log view",
+    "view does not exist",
+    "bucket does not exist",
+)
 _TRANSIENT_MARKERS = (
     "ECP Proxy",
-    "AuthProxyError",
+    "ECPProxyError",
     "Internal error encountered",
     "'status': 500",
     "'status': 502",
@@ -71,7 +89,8 @@ class LoggingQueryError(Exception):
   """A Cloud Logging query failed; its result is unknown, not empty.
 
   `kind` is "access" (permission/auth -- retrying will not help), "transient"
-  (retries exhausted) or "error" (anything else).
+  (retries exhausted), "invalid_argument" (bad filter or missing log
+  bucket/view), or "error" (anything else).
   """
 
   def __init__(self, kind: str, message: str):
@@ -87,6 +106,8 @@ def classify_error(stderr: str) -> str:
   text = stderr or ""
   if any(marker in text for marker in _PERMISSION_MARKERS):
     return "access"
+  if any(marker in text for marker in _INVALID_ARG_MARKERS):
+    return "invalid_argument"
   if any(marker in text for marker in _TRANSIENT_MARKERS):
     return "transient"
   return "error"
@@ -192,7 +213,7 @@ def read_entries(
   return json.loads(out) if out.strip() else []
 
 
-def preflight(project_id: str) -> None:
+def preflight(project_id: str, extra_args: list[str] | None = None) -> None:
   """Fails fast if the project's logs cannot be read at all.
 
   A one-minute window keeps this cheap; it is the permission check, not the
@@ -201,6 +222,7 @@ def preflight(project_id: str) -> None:
 
   Args:
     project_id: GCP project ID whose logs must be readable.
+    extra_args: Optional view/bucket gcloud flags (--bucket/--location/--view).
 
   Raises:
     LoggingQueryError: the probe query was refused or failed.
@@ -216,6 +238,7 @@ def preflight(project_id: str) -> None:
       project_id,
       f'timestamp>="{since}"',
       1,
+      extra_args=extra_args,
       retries=2,
       fmt="value(timestamp)",
       timeout=120,
@@ -223,11 +246,86 @@ def preflight(project_id: str) -> None:
 
 
 def substring_selector(workload: str) -> str:
-  return f'resource.labels.pod_name:"{workload}-"'
+  _, clean_name = parse_workload_spec(workload)
+  return f'resource.labels.pod_name:"{clean_name}-"'
 
 
 def label_selector(workload: str) -> str:
-  return f'labels."{JOBSET_LABEL}"="{workload}"'
+  _, clean_name = parse_workload_spec(workload)
+  return f'labels."{JOBSET_LABEL}"="{clean_name}"'
+
+
+def lws_label_selector(workload: str) -> str:
+  """Builds a Cloud Logging label selector for a LeaderWorkerSet workload.
+
+  Args:
+    workload: Workload name or `<kind>:<name>` specifier.
+
+  Returns:
+    A Cloud Logging filter clause matching either the primary or alternate
+    LeaderWorkerSet pod label.
+  """
+  _, clean_name = parse_workload_spec(workload)
+  return (
+      f'(labels."{LWS_LABEL}"="{clean_name}" OR '
+      f'labels."{LWS_ALT_LABEL}"="{clean_name}")'
+  )
+
+
+def job_label_selector(workload: str) -> str:
+  """Builds a Cloud Logging label selector for a plain Kubernetes Job workload.
+
+  Args:
+    workload: Workload name or `<kind>:<name>` specifier.
+
+  Returns:
+    A Cloud Logging filter clause matching the Kubernetes batch Job pod label.
+  """
+  _, clean_name = parse_workload_spec(workload)
+  return f'labels."{JOB_LABEL}"="{clean_name}"'
+
+
+def parse_workload_spec(
+    workload: str, default_kind: str = ""
+) -> tuple[str, str]:
+  """Parses a `<kind>:<name>` workload specifier or plain workload name.
+
+  Args:
+    workload: Workload identifier, optionally prefixed with `<kind>:` where
+      `<kind>` is one of `jobset`, `lws`, `leaderworkerset`, `job`, or `pod`.
+    default_kind: Optional default kind when `workload` has no `<kind>:` prefix.
+
+  Returns:
+    A `(kind, name)` tuple where `kind` is normalized lowercase (or `""` if
+    unspecified) and `name` is the stripped workload name.
+
+  Raises:
+    ValueError: If a `<kind>:<name>` prefix uses an unsupported kind or empty
+      name.
+  """
+  raw = (workload or "").strip()
+  norm_default = default_kind.strip().lower() if default_kind else ""
+  if norm_default == "leaderworkerset":
+    norm_default = "lws"
+  if ":" in raw:
+    kind_part, _, name_part = raw.partition(":")
+    kind = kind_part.strip().lower()
+    name = name_part.strip()
+    if kind not in SUPPORTED_WORKLOAD_KINDS or not name:
+      supported = ", ".join(sorted(SUPPORTED_WORKLOAD_KINDS))
+      raise ValueError(
+          f"Invalid workload specifier {workload!r}; expected <kind>:<name> "
+          f"with kind one of {supported}."
+      )
+    if kind == "leaderworkerset":
+      kind = "lws"
+    return kind, name
+  if norm_default and norm_default not in SUPPORTED_WORKLOAD_KINDS:
+    supported = ", ".join(sorted(SUPPORTED_WORKLOAD_KINDS))
+    raise ValueError(
+        f"Invalid workload_kind {default_kind!r}; expected one of {supported}."
+    )
+  return norm_default, raw
 
 
 def scope_clauses(cluster: str = "", namespace: str = "") -> list[str]:
@@ -268,37 +366,59 @@ def choose_workload_selector(
     end: str,
     cluster: str = "",
     namespace: str = "",
+    workload_kind: str = "",
+    timeout: float | None = 60.0,
 ) -> tuple[str, str]:
-  """Returns (selector_clause, mode) where mode is "label" or "substring".
+  """Returns (selector_clause, mode) for JobSet, LWS, Job, or Pod workloads.
 
-  Probes the indexed JobSet label first (limit 1, cheap when it matches). Only
-  if the label finds nothing does it fall back to the substring scan -- a
-  workload not launched as a JobSet has no such label, and silently querying a
-  label nobody carries would return the very false negative this module exists
-  to prevent.
+  Probes the indexed pod label first (limit 1, cheap when it matches), then
+  the indexed LeaderWorkerSet label for serving/inference workloads. Only if
+  neither label matches does it fall back to the substring scan -- a workload
+  not launched with that controller has no such label, and silently querying a
+  label nobody carries would return a false negative.
 
   Args:
     project_id: GCP project identifier.
-    workload: Name of workload to probe.
+    workload: Name of workload to probe, or `<kind>:<name>` specifier.
     start: Start timestamp in UTC ISO format.
     end: End timestamp in UTC ISO format.
     cluster: Optional GKE cluster name filter.
     namespace: Optional Kubernetes namespace filter.
+    workload_kind: Optional workload kind (`jobset`, `lws`, `job`, `pod`).
+    timeout: Probe timeout in seconds (defaults to 60s to avoid hangs).
 
   Returns:
     Tuple of (filter_clause, selector_mode).
   """
-  parts = [
-      'resource.type="k8s_container"',
-      label_selector(workload),
-  ] + scope_clauses(cluster, namespace)
+  kind, clean_name = parse_workload_spec(workload, default_kind=workload_kind)
+  if kind == "pod":
+    return substring_selector(clean_name), "substring"
+
+  scope = scope_clauses(cluster, namespace)
   time_filter = time_clause(start, end)
-  if time_filter:
-    parts.append(time_filter)
-  probe = " AND ".join(parts)
-  if run_gcloud_read(project_id, probe, 1, fmt="value(timestamp)").strip():
-    return label_selector(workload), "label"
-  return substring_selector(workload), "substring"
+
+  if kind == "lws":
+    candidates = [(lws_label_selector(clean_name), "lws_label")]
+  elif kind == "job":
+    candidates = [(job_label_selector(clean_name), "job_label")]
+  elif kind == "jobset" and workload_kind == "jobset":
+    candidates = [(label_selector(clean_name), "label")]
+  else:
+    candidates = [
+        (label_selector(clean_name), "label"),
+        (lws_label_selector(clean_name), "lws_label"),
+    ]
+
+  for cand_selector, cand_mode in candidates:
+    parts = ['resource.type="k8s_container"', cand_selector] + scope
+    if time_filter:
+      parts.append(time_filter)
+    probe = " AND ".join(parts)
+    if run_gcloud_read(
+        project_id, probe, 1, fmt="value(timestamp)", timeout=timeout
+    ).strip():
+      return cand_selector, cand_mode
+  return substring_selector(clean_name), "substring"
 
 
 _TS_RE = re.compile(
@@ -472,7 +592,7 @@ def read_sliced(
   }
 
 
-def fail(exc: LoggingQueryError, context: str = "") -> None:
+def fail(exc: LoggingQueryError, context: str = "") -> NoReturn:
   """Prints a machine-readable failure record and exits with its code."""
   status = "ACCESS_DENIED" if exc.kind == "access" else "QUERY_FAILED"
   record = {"status": status, "error_kind": exc.kind, "error": str(exc)}
@@ -480,9 +600,16 @@ def fail(exc: LoggingQueryError, context: str = "") -> None:
     record["context"] = context
   if exc.kind == "access":
     record["hint"] = (
-        "Cloud Logging access was refused. Results would be "
-        "unknown, not empty -- refresh credentials or the access "
-        "justification and re-run."
+        "Cloud Logging access was refused. Verify IAM permissions "
+        "(roles/logging.viewer / logging.logViews.access or "
+        "roles/logging.privateLogViewer for data-access views), refresh "
+        "credentials or the access justification, and re-run."
+    )
+  elif exc.kind == "invalid_argument":
+    record["hint"] = (
+        "Cloud Logging rejected the query arguments (INVALID_ARGUMENT). "
+        "Verify --bucket/--location/--view flags are valid and coupled, or "
+        "re-run against the default _Default log view."
     )
   print(json.dumps(record, indent=2))
   print(

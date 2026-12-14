@@ -31,9 +31,7 @@ if SCRIPT_DIR not in sys.path:
 WIKI_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 WORKSPACE_ROOT = os.path.abspath(os.path.join(WIKI_DIR, ".."))
 DASHBOARD_DIR = os.path.join(WORKSPACE_ROOT, "_dashboard")
-DEFAULT_SCRATCH_DASHBOARD_DIR = os.path.join(
-    WIKI_DIR, "scratch", "dashboard"
-)
+DEFAULT_SCRATCH_DASHBOARD_DIR = os.path.join(WIKI_DIR, "scratch", "dashboard")
 
 
 def resolve_data_dir() -> str:
@@ -143,7 +141,7 @@ def ensure_environment_ready(
   # 3. Checks active GCP auth token via gcloud auth print-access-token
   # If CAA error or auth error is detected, records an advisory warning in
   # the returned dictionary ("auth_warning": "...") recommending
-  # 'gcloud auth login --update-adc' and [DASHBOARD_LINK]
+  # 'gcloud auth login --update-adc' and [INTERNAL_LINK]
   try:
     auth_res = subprocess.run(
         ["gcloud", "auth", "print-access-token"],
@@ -175,7 +173,7 @@ def get_default_hostname() -> str:
   try:
     fqdn = (socket.getfqdn() or "").strip()
     if fqdn:
-      # getfqdn() can return an unresolvable name (e.g. localhost:8080 on a
+      # getfqdn() can return an unresolvable name (e.g. *.roam.internal on a
       # laptop off-corp); only hand out a URL that actually resolves.
       socket.getaddrinfo(fqdn, None)
       return fqdn
@@ -324,11 +322,9 @@ def get_clusters_for_project(
               cache[project_id] = clusters
               save_json_file(cache_path, cache)
             try:
-              if (
+              if DEFAULT_CLUSTERS_CACHE_PATH and os.path.abspath(
                   DEFAULT_CLUSTERS_CACHE_PATH
-                  and os.path.abspath(DEFAULT_CLUSTERS_CACHE_PATH)
-                  != os.path.abspath(cache_path)
-              ):
+              ) != os.path.abspath(cache_path):
                 global_cache = load_json_file(DEFAULT_CLUSTERS_CACHE_PATH) or {}
                 if isinstance(global_cache, dict):
                   global_cache[project_id] = clusters
@@ -424,8 +420,9 @@ def classify_target(
   if isinstance(config, dict):
     config_entries = [
         entry
-        for entry in config.get("clusters", [])
-        + config.get("monitored_clusters", [])
+        for entry in config.get("clusters", []) + config.get(
+            "monitored_clusters", []
+        )
         if isinstance(entry, dict)
     ]
     for entry in config_entries:
@@ -453,6 +450,7 @@ def classify_target(
   if re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", target):
     if (
         "-test-" in target
+        or "-island-" in target
         or bool(re.search(r"-[0-9a-z]{4}$", target))
     ):
       return "project"

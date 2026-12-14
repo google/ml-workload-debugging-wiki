@@ -10,7 +10,6 @@ created: 2026-06-13
 updated: 2026-10-16
 ---
 
-
 ## Overview: step-time deviation
 
 In some environments (e.g. dedicated customer clouds) raw step time is

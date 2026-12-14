@@ -50,8 +50,8 @@ saying you do not know, because the reader cannot tell the difference.
     have wiki support for it.
 2.  **Check the citation fits this context.** A cited action must apply to
     *this* platform. GKE-managed TPUs use `isolate-node-via-rr-label` via
-    `node-isolation-and-rr-api`. Citing a real action that does not apply here is
-    not grounding, it is a wrong instruction with a reference attached.
+    `node-isolation-and-rr-api`. Citing a real action that does not apply here
+    is not grounding, it is a wrong instruction with a reference attached.
 3.  **Label what the wiki does not support.** Advice you reasoned out yourself
     is allowed and often valuable — but mark it
     `unsupported — operator judgement` and say what it rests on. Never present

@@ -4,11 +4,12 @@ type: playbook
 internal_only: false
 tags:
 - tpu
+- pathways
 - training
 - scheduling
 - triage
 created: 2026-06-16
-updated: 2026-10-20
+updated: 2026-11-11
 ---
 
 
@@ -67,6 +68,25 @@ Run `kubectl get pods -l jobset.sigs.k8s.io/jobset-name=<workload-name>` and
     -   **Sig C (`vbar-control-agent` OOMKilled)**: `vbar-control-agent` in
         `kube-system/tpu-device-plugin-*` `OOMKilled` (`exitCode: 137`) at
         `150Mi`, breaking sessions or `unix:///var/run/tpu-plugin/vbar.sock`.
+-   **Case C — Port Collisions with `hostNetwork: true`
+    (`Address already in use`, `Init:Error`, or
+    `FailedScheduling ... didn't have free ports`)**:
+
+    -   **Symptom & Root Cause**: Pathways and multi-controller TPU pods
+        typically run with `hostNetwork: true`, so all container ports (RM
+        `:29001`/`38677`, IFRT proxy `:29000`/`38681`, worker `:29001`/`38679`,
+        Megascale `:8471`, and any debug metrics exporter ports) are shared
+        across every container in the pod and every pod on the GKE node. When a
+        second workload or lingering pod shares the node (for example when host
+        exclusivity is omitted), containers fail with `Address already in use`,
+        `Init:Error`, or `FailedScheduling ... didn't have free ports`.
+
+    -   **Verify & Remediate**: Run `--action=neighbors`
+        ([[debug-workload-script]]) to list every `namespace/pod/container` that
+        logged on the workload's nodes (`*` marks non-workload pods sharing the
+        host), terminate the conflicting workload/pods, and enforce host
+        exclusivity (`google.com/tpu` resource requests or exclusive node
+        selectors; see [[pathways-debugging-principles]]).
 
 ### Step 3: Check Queue Capacity and Blockage
 
@@ -128,7 +148,7 @@ re-verify the YAML against [[jobset-yaml-structure]].
     2,048-pod burst, `Allocate` falls back to unpaginated `Pods("").List`
     (`GET /api/v1/pods?fieldSelector=spec.nodeName=<node>`, no
     `ResourceVersion: "0"` or retry)—when `kube-apiserver` watch cache lags >3s,
-    it scans `pods watch cache` in etcd, timing out `(get pods)` or OOM-killing
+    it scans `/registry/pods` in etcd, timing out `(get pods)` or OOM-killing
     `tpu-device-plugin` (`EOF` / `connection reset by peer`).
 -   **Workload Mitigation (`backoffLimitPerIndex: 3` + `maxFailedIndexes: 0` or
     `backoffLimit: 16` + `podFailurePolicy`)**: `UnexpectedAdmissionError` means
@@ -183,7 +203,7 @@ replicatedJobs:
     in ~60s; rolling kills sessions). Patch `kube-system/tpu-device-plugin-*`
     via `pods/resize` (`Burstable`, `NotRequired`, updates `memory.max` in
     `<2s`, 0 restarts) + `MutatingAdmissionPolicy`
-    `device-plugin resize policy`. On GKE 1.36.9-gke.0+ (where `acs-agent` was
+    `resize-tpu-device-plugin-pods`. On GKE 1.36.9-gke.0+ (where `acs-agent` was
     relocated to `ai-telemetry-collector`), omit `acs-agent` from the patch
     because Kubernetes in-place resize rejects patches referencing absent
     containers (include `acs-agent` only on pre-1.36.9 pods):
@@ -194,9 +214,19 @@ kubectl -n kube-system patch pod <tpu-device-plugin-pod> --subresource=resize -p
 
 ## Connections
 
--   **Workflows**: [[fixing-stuck-kueue-workload]]
--   **Actions**: [[check-localqueue-status]],
-    [[get-cluster-queues]]
--   **Symptoms**: [[argument-list-too-long]], [[forever-suspended-jobset]],
-    [[stuck-in-queue]]
--   **Concepts**: [[kueue-tq-scheduling]]
+-   **Workflows**:
+    -   [[fixing-stuck-kueue-workload]]
+-   **Actions**:
+    -   [[check-localqueue-status]]
+    -   [[get-cluster-queues]]
+-   **Playbooks**:
+    -   [[pathways-debugging-principles]]
+    -   [[pod-analyzer-playbook]]
+-   **Symptoms**:
+    -   [[argument-list-too-long]]
+    -   [[forever-suspended-jobset]]
+    -   [[stuck-in-queue]]
+-   **Concepts**:
+    -   [[kueue-tq-scheduling]]
+-   **Tools**:
+    -   [[debug-workload-script]]

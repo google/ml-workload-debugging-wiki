@@ -1,3 +1,4 @@
+
 <!-- mdformat global-off -->
 # Incident Diagnostic Overview: Support Case {{CASE_ID}}
 

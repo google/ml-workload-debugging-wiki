@@ -74,6 +74,20 @@ readable logs output NO_DATA with the exact error.
         contextualize the issue.
     -   Perform keyword searches against `INDEX.md` and `symptoms/` to match
         extracted errors against wiki symptoms.
+    -   **Training (`JobSet`) & Serving (`LeaderWorkerSet`) Parity**: The
+        symptom catalog in `INDEX.md` (`[[worker-hardware-fatal-error]]`,
+        `[[hbm-oom]]`, `[[megascale-hang]]`, `[[proxy-connection-failed]]`,
+        `[[ifrt-proxy-terminated]]`, `[[kubedns-resolution-failure]]`, etc.) and
+        the container triage order in `[[pathways-debugging-principles]]` apply
+        equally to training (`JobSet`) and serving/inference
+        (`LeaderWorkerSet` + JetStream / disaggregated serving; see
+        `[[pathways]]`). Discovery actions (`[[lookup-workload-timestamps]]`,
+        `[[locate-disruption-windows]]`, `[[job-disruption-timeline]]`,
+        `[[resolve-workload-nodes]]`, `[[query-workload-logs]]`) natively
+        support `LeaderWorkerSet` pod labels
+        (`k8s-pod/leaderworkerset_sigs_k8s_io/name`), `<lws-name>-0` leader
+        pods, and LWS/Pod disruption events (`Recreating`, `DeletingPods`,
+        `BackOff`, `Evicted`, `Killing`).
 
 5.  **Output Requirements**:
 
@@ -91,8 +105,8 @@ saying you do not know, because the reader cannot tell the difference.
     have wiki support for it.
 2.  **Check the citation fits this context.** A cited action must apply to
     *this* platform. GKE-managed TPUs use `isolate-node-via-rr-label` via
-    `node-isolation-and-rr-api`. Citing a real action that does not apply here is
-    not grounding, it is a wrong instruction with a reference attached.
+    `node-isolation-and-rr-api`. Citing a real action that does not apply here
+    is not grounding, it is a wrong instruction with a reference attached.
 3.  **Label what the wiki does not support.** Advice you reasoned out yourself
     is allowed and often valuable — but mark it
     `unsupported — operator judgement` and say what it rests on. Never present

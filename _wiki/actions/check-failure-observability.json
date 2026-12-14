@@ -12,12 +12,12 @@
     "triage"
   ],
   "created": "2026-10-06",
-  "updated": "2026-10-15",
+  "updated": "2026-11-11",
   "entrypoints": [
     "troubleshoot"
   ],
   "execution_mode": "command",
-  "instruction": "python3 tools/scripts/workload_run_forensics.py check-failure-observability --workload_prefix=${workload_prefix} --project_id=${project_id} --cluster_name=${cluster_name} --namespace=${namespace} --start=\"${start}\" --end=\"${end}\" --known_bug_signature=\"${known_bug_signature}\" --audit_file=\"${audit_file}\" --logs_file=\"${logs_file}\" --output_file=\"${output_file}\"",
+  "instruction": "python3 tools/scripts/workload_run_forensics.py check-failure-observability --workload_prefix=${workload_prefix} --project_id=${project_id} --cluster_name=${cluster_name} --namespace=${namespace} --start=\"${start}\" --end=\"${end}\" --known_bug_signature=\"${known_bug_signature}\" --max_concurrent_workers=${max_concurrent_workers} --audit_file=\"${audit_file}\" --logs_file=\"${logs_file}\" --output_file=\"${output_file}\"",
   "summary_fields": [
     "framework",
     "effective_tpu_stderr_log_level",
@@ -76,6 +76,11 @@
       "type": "string",
       "default": "scratch/failure_observability.json",
       "description": "Output JSON path under scratch/."
+    },
+    "max_concurrent_workers": {
+      "type": "integer",
+      "default": 8,
+      "description": "Maximum concurrent workers for parallel audit and log queries."
     }
   }
 }

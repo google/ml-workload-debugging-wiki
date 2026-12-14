@@ -37,9 +37,11 @@ except ImportError:
   else:
     agent_dispatch = None
 
-# Default agentapi path fallback
+# Default agentapi path resolution: env override -> PATH -> ~/.gemini/agent/bin
 AGENTAPI_PATH = (
-    os.environ.get("AGENTAPI_PATH") or shutil.which("agentapi") or "agentapi"
+    os.environ.get("AGENTAPI_PATH")
+    or shutil.which("agentapi")
+    or os.path.expanduser("~/.gemini/agent/bin/agentapi")
 )
 
 
@@ -80,8 +82,8 @@ def inject_workspace(config_path: str, workspace_uri: str) -> bool:
   except (OSError, ValueError, TypeError, json.JSONDecodeError):
     return False
 
-  resources = (
-      data.setdefault("projectResources", {}).setdefault("resources", [])
+  resources = data.setdefault("projectResources", {}).setdefault(
+      "resources", []
   )
 
   # Check if already exists
@@ -180,12 +182,13 @@ def poll_conversation_transcript(
 ) -> tuple[str, list[str]]:
   """Poll conversation transcript and return the final model response."""
   home = os.path.expanduser("~")
-  transcript_base = os.environ.get(
-      "AGENT_BRAIN_DIR",
-      os.path.join(home, ".gemini", "brain"),
+  brain_dir = os.environ.get("AGENT_BRAIN_DIR") or (
+      os.path.join(home, ".gemini", "brain")
+      if os.path.isdir(os.path.join(home, ".gemini", "brain"))
+      else os.path.join(home, ".gemini", "agent", "brain")
   )
   transcript_path = os.path.join(
-      transcript_base,
+      brain_dir,
       conv_id,
       ".system_generated",
       "logs",
@@ -245,9 +248,7 @@ def poll_conversation_transcript(
 
 def read_agent_system_prompt(agent_name: str) -> str:
   """Read custom agent instructions from config."""
-  agent_json_path = os.path.join(
-      AGENTS_DIR, "agents", agent_name, "agent.json"
-  )
+  agent_json_path = os.path.join(AGENTS_DIR, "agents", agent_name, "agent.json")
   if not os.path.exists(agent_json_path):
     raise FileNotFoundError(
         f"Agent config not found for {agent_name} at {agent_json_path}"
@@ -443,7 +444,7 @@ If you know which one it is, output:
           steps.append({
               "name": "Resolve Ambiguity (wiki_advisor)",
               "type": "advisor_resolution",
-              "details": f"Selected workflow: {workflow}"
+              "details": f"Selected workflow: {workflow}",
           })
           break
       except (json.JSONDecodeError, ValueError):
@@ -458,12 +459,9 @@ If you know which one it is, output:
 
   if not workflow:
     print(
-        "\nNo matching troubleshooting workflow found in the Wiki"
-        " (CACHE_MISS)."
+        "\nNo matching troubleshooting workflow found in the Wiki (CACHE_MISS)."
     )
-    append_to_log(
-        "query", query, ["CACHE_MISS", "No matching workflow found."]
-    )
+    append_to_log("query", query, ["CACHE_MISS", "No matching workflow found."])
     sys.exit(0)
 
   # Execute Workflow using wiki_practitioner
@@ -480,8 +478,8 @@ If you know which one it is, output:
   actions_data = {}
   try:
     workflow_json = json.loads(workflow_content)
-    all_step_links = (
-        workflow_json.get("steps", []) + workflow_json.get("actions", [])
+    all_step_links = workflow_json.get("steps", []) + workflow_json.get(
+        "actions", []
     )
     for act_link in all_step_links:
       act_name = act_link.replace("[[", "").replace("]]", "").strip()
@@ -538,10 +536,10 @@ If you know which one it is, output:
       f"{json.dumps(actions_data, indent=2)}\n\n"
       f"{params_str}Instructions:\n"
       "1. Go through each action step sequentially.\n"
-      "2. If an action's description contains \"(Mutating Action)\" or is\n"
+      '2. If an action\'s description contains "(Mutating Action)" or is\n'
       "   state-mutating, you MUST pause and ask the user for approval.\n"
       "   Specifically, format the request exactly as:\n"
-      '   "Awaiting user approval for mutating action \'<action_name>\' with '
+      "   \"Awaiting user approval for mutating action '<action_name>' with "
       "command: '<command>'\"\n"
       "   Wait until you receive the user response.\n"
       '3. If you receive "APPROVED", execute the action command using\n'
@@ -628,9 +626,9 @@ If you know which one it is, output:
       print("\n>>> [MUTATING ACTION APPROVAL REQUIRED] <<<")
       print(f"Action: {action_name}")
       print(f"Command: {cmd_to_run}")
-      user_choice = input(
-          "Do you approve this command? (y/N): "
-      ).strip().lower()
+      user_choice = (
+          input("Do you approve this command? (y/N): ").strip().lower()
+      )
 
       if user_choice == "y":
         print("Sending approval to practitioner...")
@@ -676,21 +674,25 @@ If you know which one it is, output:
     time.sleep(5.0)
 
   print("\n[3/3] Execution Completed.")
-  print("="*40 + " DIAGNOSTIC OUTCOMES " + "="*40)
+  print("=" * 40 + " DIAGNOSTIC OUTCOMES " + "=" * 40)
   print(outcome_summary)
-  print("="*101)
+  print("=" * 101)
 
   steps.append({
       "name": "Execution Summary (wiki_practitioner)",
       "type": "execution_summary",
-      "details": outcome_summary
+      "details": outcome_summary,
   })
 
   # Log outcomes
-  append_to_log("query", query, [
-      f"Match: {symptom_page} | {workflow}",
-      f"Steps Executed: {[s['name'] for s in steps]}"
-  ])
+  append_to_log(
+      "query",
+      query,
+      [
+          f"Match: {symptom_page} | {workflow}",
+          f"Steps Executed: {[s['name'] for s in steps]}",
+      ],
+  )
 
   print("\nLogs recorded in LOG.md.")
 
